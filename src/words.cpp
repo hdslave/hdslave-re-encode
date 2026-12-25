@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: MIT
+#include "words.h"
+
+#include "dsp/engine.h"
+
+#include <cmath>
+#include <cstdio>
+#include <strings.h>
+
+namespace reencode
+{
+
+namespace
+{
+struct Op
+{
+    const char *name, *line;
+};
+struct Core
+{
+    const char *name, *line;
+    Op op[2][5];
+};
+static_assert(kOperatorsOne == 5 && kOperatorsTwo == 5, "a table of five");
+constexpr Op kNop = {"NOP", "does nothing"};
+
+const Core kCore[kCores] = {
+    {"CPU",
+     "works on the address that is read",
+     {{kNop,
+       {"AND", "clears the set bits of the address: sound repeats in pieces. 2000 = eighths of the cycle"},
+       {"MUL", "address times operand/0100: 0200 is double speed. 8000 added runs it backwards"},
+       {"OSC", "swings the address. high byte: rate, 80 added puts the sides apart. low byte: depth"},
+       {"RND", "wanders the address. high byte: rate, 80 added puts the sides apart. low byte: depth"}},
+      {kNop,
+       {"OR", "sets the set bits of the address: pieces are skipped, later ones repeat"},
+       {"XOR", "flips the set bits of the address: pieces trade places. 1fff plays eighths backwards"},
+       {"MSK", "high byte: one bit for each eighth in which instruction 1 works. low byte: delay"},
+       {"SUB", "delay. high byte: left, low byte: right, both on a scale that doubles every 10"}}}},
+    {"BIT",
+     "works on the 12 bits of each sample. digit 1 delays by sixteenths",
+     {{kNop,
+       {"AND", "clears the set bits of the sample. 800 is the sign, 001 the smallest step"},
+       {"MUL", "sample times operand/100, and what does not fit wraps around"},
+       {"ROL", "clears the set bits, which move one place to the left with every sixteenth"},
+       {"RND", "flips the set bits at random"}},
+      {kNop,
+       {"OR", "sets the set bits of the sample. 800 turns everything negative: an octave up"},
+       {"XOR", "flips the set bits of the sample. 400 and up fold it"},
+       {"CRU", "digits 2 and 3: one bit for each eighth that is crushed. digit 4: bits that stay"},
+       {"SUB", "takes the operand from the sample, and what does not fit wraps around"}}}},
+    {"SEQ",
+     "each digit is an eighth of the cycle. 0 thru 1 mute 2 back 3 half 4 double 5-7 roll 8-f play step 1-8",
+     {{kNop, {"ALL", "steps 1-4 in every cycle"}, {"1:2", "steps 1-4 in every second cycle"}, {"1:4", "steps 1-4 in every fourth cycle"}, {"RND", "each of steps 1-4 half of the time"}},
+      {kNop, {"ALL", "steps 5-8 in every cycle"}, {"1:2", "steps 5-8 in every second cycle"}, {"1:4", "steps 5-8 in every fourth cycle"}, {"RND", "each of steps 5-8 half of the time"}}}},
+    {"TAP",
+     "each bit is an echo: instruction 1 on the left, 2 on the right",
+     {{kNop, {"16T", "left: a bit for each sixteenth of the cycle"}, {"32T", "left: a bit for each 32nd of the cycle"}, {"64T", "left: a bit for each 64th of the cycle"}, {"ROM", "left: sixteen reflections of a room"}},
+      {kNop, {"16T", "right: a bit for each sixteenth of the cycle"}, {"32T", "right: a bit for each 32nd of the cycle"}, {"64T", "right: a bit for each 64th of the cycle"}, {"ROM", "right: sixteen reflections of a room"}}}},
+    {"RNG",
+     "multiplies the sound with oscillators",
+     {{kNop,
+       {"SIN", "sine ring. high byte: pitch in semitones, 80 added puts the sides apart. low byte: depth"},
+       {"TRI", "triangle ring. high byte: pitch, 80 added puts the sides apart. low byte: depth"},
+       {"SQR", "square ring. high byte: pitch, 80 added puts the sides apart. low byte: depth"},
+       {"RND", "random steps. high byte: rate, 80 added puts the sides apart. low byte: depth"}},
+      {kNop,
+       {"RNG", "a second sine ring. high byte: pitch, low byte: depth"},
+       {"FM", "bends the pitch of the first ring. high byte: pitch, low byte: how far"},
+       {"TRM", "tremolo. high byte: rate, 80 added puts the sides apart. low byte: depth"},
+       {"SUB", "delay. high byte: left, low byte: right"}}}},
+    {"PIT",
+     "shifts the pitch with two grains",
+     {{kNop,
+       {"BTH", "both sides. high byte: semitones, f4 is an octave down. low byte: 256ths of one"},
+       {"L/R", "high byte: semitones on the left, low byte: on the right"},
+       {"DUO", "two voices on both sides, high and low byte in semitones"},
+       {"RND", "each grain takes the high or the low byte's semitones"}},
+      {kNop,
+       {"GRN", "high byte: length of a grain, low byte: delay"},
+       {"REV", "grains run backwards. high byte: length, low byte: delay"},
+       {"JIT", "high byte: length of a grain, low byte: how far they scatter"},
+       {"SUB", "delay. high byte: left, low byte: right"}}}},
+    {"VOX",
+     "each digit is a mouth for an eighth of the cycle. 1 ah 2 ae 3 uh 4 aw 5 eh 6 er 7 ih 8 ee 9 oo a uu b l c m d n e s f sh",
+     {{kNop, {"MAN", "a mouth, steps 1-4 in this operand"}, {"WMN", "a smaller mouth"}, {"CHD", "a child's mouth"}, {"GNT", "a giant's mouth"}},
+      {kNop, {"BUZ", "a buzz at the clock's pitch speaks as loud as the sound. steps 5-8 in this operand"}, {"MIX", "the sound and the buzz speak"}, {"WHI", "a whisper as loud as the sound"}, {"OCT", "the buzz an octave down"}}}},
+    {"USR",
+     "a formula of t (address) n (cycle) a and b (operands). type = and the formula",
+     {{kNop, {"ADR", "the formula is the address"}, {"DEL", "the formula is a delay"}, {"AMP", "the formula's low byte is the level"}, {"GEN", "the formula's low byte is the sound, as loud as what comes in"}},
+      {kNop, {"OR", "sets the set bits of the address"}, {"XOR", "flips the set bits of the address"}, {"MSK", "high byte: one bit for each eighth in which the formula works. low byte: delay"}, {"SUB", "delay. high byte: left, low byte: right"}}}},
+};
+const char* const kSteps[16] = {"thru", "mute", "back", "half", "dbl", "x2", "x4", "x8", "=1", "=2", "=3", "=4", "=5", "=6", "=7", "=8"};
+const char* const kMouths[16] = {"-", "ah", "ae", "uh", "aw", "eh", "er", "ih", "ee", "oo", "uu", "l", "m", "n", "s", "sh"};
+
+int whole(double v) { return static_cast<int>(v + 0.5); }
+
+// Durations and frequencies in as few letters as they need.
+struct Text
+{
+    char at[20];
+};
+Text time(double ticks, double clock)
+{
+    Text t;
+    const double ms = clock > 1.0 ? ticks / clock * 1000.0 : 0.0;
+    if (clock <= 1.0) // the song has not told its tempo yet
+        std::snprintf(t.at, sizeof t.at, "%.0f ticks", ticks);
+    else if (ms >= 9999.5)
+        std::snprintf(t.at, sizeof t.at, "%.0fs", ms / 1000.0);
+    else if (ms >= 999.5)
+        std::snprintf(t.at, sizeof t.at, "%.2fs", ms / 1000.0);
+    else
+        std::snprintf(t.at, sizeof t.at, ms < 9.95 ? "%.1fms" : "%.0fms", ms);
+    return t;
+}
+Text hertz(double hz)
+{
+    Text t;
+    if (hz >= 999.5)
+        std::snprintf(t.at, sizeof t.at, "%.1fkHz", hz / 1000.0);
+    else
+        std::snprintf(t.at, sizeof t.at, hz < 9.995 ? "%.2fHz" : hz < 99.95 ? "%.1fHz" : "%.0fHz", hz);
+    return t;
+}
+Text often(double perTick, double clock)
+{
+    if (clock > 1.0)
+        return hertz(perTick * clock);
+    Text t;
+    if (perTick > 0.0)
+        std::snprintf(t.at, sizeof t.at, "1/%.0f ticks", 1.0 / perTick);
+    else
+        std::snprintf(t.at, sizeof t.at, "never");
+    return t;
+}
+double delay(int byte) { return delayTicks(byte); }
+// Eighths as a row: "12-4---8".
+Text eighths(int bits)
+{
+    Text t;
+    for (int i = 0; i < 8; ++i)
+        t.at[i] = bits >> (7 - i) & 1 ? static_cast<char>('1' + i) : '-';
+    t.at[8] = 0;
+    return t;
+}
+int semitones(int byte)
+{
+    const int s = byte < 128 ? byte : byte - 256;
+    return s > 36 ? 36 : s < -36 ? -36 : s;
+}
+int highestBit(int word)
+{
+    int b = 0;
+    while (word >> (b + 1))
+        ++b;
+    return b;
+}
+} // namespace
+
+const char* coreName(int core) { return kCore[core].name; }
+const char* coreLine(int core) { return kCore[core].line; }
+const char* opName(int core, int slot, int op) { return kCore[core].op[slot][op].name; }
+const char* opLine(int core, int slot, int op) { return kCore[core].op[slot][op].line; }
+
+int opOf(int core, int slot, const char* name)
+{
+    for (int i = 0; i < 5; ++i)
+        if (! strcasecmp(name, kCore[core].op[slot][i].name))
+            return i;
+    return -1;
+}
+
+const char* digitName(int core, int digit) { return core == kSeq ? kSteps[digit] : core == kVox ? kMouths[digit] : nullptr; }
+
+void comment(const double* p, int slot, double clock, char* out, size_t size)
+{
+    const int core = whole(p[iCore]), op = whole(p[slot ? iOp2 : iOp1]);
+    const int high = whole(p[slot ? iHigh2 : iHigh1]), low = whole(p[slot ? iLow2 : iLow1]), word = high << 8 | low;
+    const auto say = [&](const char* format, auto... parts) {
+        if constexpr (sizeof...(parts) == 0)
+            std::snprintf(out, size, "%s", format);
+        else
+            std::snprintf(out, size, format, parts...);
+    };
+    if (op == 0)
+        return say("%s", core == kSeq || core == kVox || core == kTap ? "off" : "no operation");
+    const bool second = slot == 1, address = core == kCpu || (core == kUsr && second);
+    if (second && op == kSub && core != kBit && core != kSeq && core != kTap && core != kVox)
+        return say("delay %s | %s", time(delay(high), clock).at, time(delay(low), clock).at);
+    if (address)
+    {
+        if (! second)
+            switch (op)
+            {
+            case kAnd: return word ? say("repeats %s", time(1 << highestBit(word), clock).at) : say("nothing is set");
+            case kMul: return say("speed x%.3f%s", (word & 0x7fff) / 256.0, word & 0x8000 ? " backwards" : "");
+            default:
+            {
+                const double rate = rateTicks(high & 0x7f) / 1048576.0;
+                return say("%s %s, %s%s", op == kOsc ? "swings" : "wanders", often(rate, clock).at, time(delay(low), clock).at, high & 0x80 ? ", wide" : "");
+            }
+            }
+        switch (op)
+        {
+        case kOr: return word ? say("holds %s", time(1 << highestBit(word), clock).at) : say("nothing is set");
+        case kXor:
+            if (word == 0)
+                return say("nothing is set");
+            if ((word & (word + 1)) == 0) // all the lower bits
+                return say("backwards in %s", time(word + 1, clock).at);
+            return say("trades %s", time(1 << highestBit(word), clock).at);
+        default: return low ? say("in %s, delay %s", eighths(high).at, time(delay(low), clock).at) : say("in %s", eighths(high).at);
+        }
+    }
+    const int apart = high >> 4;
+    switch (core)
+    {
+    case kBit:
+    {
+        char late[32] = "";
+        if (apart)
+            std::snprintf(late, sizeof late, ", %s %s", second ? "right" : "left", time(apart * 4096, clock).at);
+        const int bits = word & 0xfff;
+        if (op == kMul && ! second)
+            return say("level x%.2f, wraps%s", bits / 256.0, late);
+        if (op == kMsk && second)
+            return say("%d bits in %s%s", (bits & 15) > 11 ? 11 : bits & 15, eighths(bits >> 4).at, late);
+        if (op == kSub && second)
+            return say("minus %d of 2048, wraps%s", bits, late);
+        static const char* const kDoes[2][5] = {{"", "clears", "", "clears, moving", "flips at random"}, {"", "sets", "flips", "", ""}};
+        return say("%s %03x%s", kDoes[slot][op], static_cast<unsigned>(bits), late);
+    }
+    case kSeq:
+    case kVox:
+    {
+        const char* const often = core == kVox ? "" : op == 2 ? "1:2 " : op == 3 ? "1:4 " : op == 4 ? "rnd " : "";
+        return say("%s%s %s %s %s", often, digitName(core, high >> 4), digitName(core, high & 15), digitName(core, low >> 4), digitName(core, low & 15));
+    }
+    case kTap:
+    {
+        int n = 0;
+        for (int w = word; w; w &= w - 1)
+            ++n;
+        if (op == 4)
+            return say("%s: %d reflections", second ? "right" : "left", n);
+        return say("%s: %d echoes, %s apart", second ? "right" : "left", n, time(8192 >> op, clock).at);
+    }
+    case kRng:
+        return say("%s %s, %d%%%s", second ? (op == 1 ? "ring" : op == 2 ? "bends at" : "tremolo") : "ring", often(ringRate(high) / 4294967296.0, clock).at, whole(low / 2.55),
+                   high & 0x80 && ! (second && op == 2) ? ", wide" : "");
+    case kPit:
+        if (second)
+            return say("grains %s%s, %s %s", time(std::fmin(std::fmax(delay(high), 64.0), 8192.0), clock).at, op == 2 ? " backwards" : "", op == 3 ? "scatter" : "delay", time(delay(low), clock).at);
+        if (op == 1)
+            return say("%+.2f semitones", semitones(high) + low / 256.0);
+        return say("%+d %s %+d semitones", semitones(high), op == 2 ? "|" : op == 3 ? "and" : "or", semitones(low));
+    default: // the formula
+        return say("a = %04x", static_cast<unsigned>(word));
+    }
+}
+
+void codeName(const double* p, char* out, size_t size)
+{
+    const int core = whole(p[iCore]);
+    char lower[2][4];
+    unsigned word[2];
+    for (int s = 0; s < 2; ++s)
+    {
+        std::snprintf(lower[s], sizeof lower[s], "%s", opName(core, s, whole(p[s ? iOp2 : iOp1])));
+        for (char& c : lower[s])
+            c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+        word[s] = static_cast<unsigned>(whole(p[s ? iHigh2 : iHigh1]) << 8 | whole(p[s ? iLow2 : iLow1]));
+    }
+    std::snprintf(out, size, "%s:%04x %s:%04x", lower[0], word[0], lower[1], word[1]);
+}
+
+} // namespace reencode

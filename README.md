@@ -1,0 +1,226 @@
+# hdslave re:encode
+
+re:encode is a programmable 12-bit memory effect for the TORAIZ SP-16. It writes the sound into a short, coarse memory and
+reads it back in the wrong order. Two instructions of sixteen bits each decide what happens in between: echoes, stutters,
+reverse, half speed, chorus, scratching, crushed bits, talking loops and plain digital ruin.
+
+Around the memory sit the parts that give it its tone: input gain into a limiter and a soft clipper, a clock that runs from
+standstill to 352.8 kHz with no filter to hide what a slow one does, a filter you can put in three places, and a feedback
+loop that goes past 100 %.
+
+It has the controls of a well-known 12-bit effect plug-in and follows that plug-in's public documentation
+([credits](THIRD_PARTY.md)). The code, the panel and the thirty programs are new.
+
+**Status:** version 0.1.0 has not run on an SP-16 yet.
+
+![The code page](docs/panel/code.png)
+
+## First steps
+
+1. Put re:encode in a track's effect slot and play a loop. The first program is a quarter-note echo.
+2. Turn the selector to go through the thirty programs. Bank A is echoes, B plays with the beat, C is ruin and the other cores.
+3. On **code**, tap a bit. Tap an instruction's name for the next operator, and slide sideways on its digits to turn them.
+4. Tap **core cpu** and choose another core. The same two instructions then do something else.
+5. On **clock**, tap **free** and drag on the ruler. Slow clocks sound dark and gritty and make every delay longer.
+6. Tap **protect** to stop writing. What is in the memory repeats, and the instructions now cut up a loop. It goes on after
+   STOP too. Tap **protect** again to let it end.
+
+The selector's push is **RESET**: the memory starts again from its first place, empty unless it is protected.
+
+## The panel
+
+- **The memory** along the top: bars show how loud each part is. The green mark is where it writes, the white ones are where
+  the left (from above) and the right side (from below) read. The write mark turns amber while the memory is protected.
+- **Above it** are the program, the clock's rate and how long the memory lasts.
+- **The bar** below the page: core, protect, reverse, reset, bounce, undo. On **bank** it edits programs instead.
+
+| Page | Encoders | With SHIFT |
+| --- | --- | --- |
+| code | operator 1, its high and low byte, operator 2, its high and low byte | core, protect |
+| clock | freq, sync, cycle, reverse, protect, reset | notes, program |
+| signal | input, filter, filter place, feedback, output, mix | limiter, flip |
+| bank | program, core, operator 1, operator 2, notes, mix | invert, reset |
+
+**tty** keeps the encoders of the page before it.
+
+![The clock page](docs/panel/clock.png)
+![The signal page](docs/panel/signal.png)
+
+On **signal**, slide sideways on **input**, **amount**, **output** or **mix**. Tap **limit**, **flip** and **invert** to
+switch them, and one of the three **filter** places to put the filter there or take it out.
+
+## The cores
+
+The memory has 65,536 places. The clock counts through them, writes at the count and reads. The core says what the two
+instructions mean. An operand is four hex digits, the same sixteen bits that the panel shows.
+
+### cpu: the address that is read
+
+| First | What it does | High byte | Low byte |
+| --- | --- | --- | --- |
+| AND | clears the set bits of the address, so parts repeat | bits | bits |
+| MUL | multiplies: speed and pitch, backwards with the top bit | whole times | 256ths |
+| OSC | swings the address: vibrato, chorus, scratch | rate, top bit for left against right | depth |
+| RND | wanders at random | rate, top bit for left apart from right | depth |
+
+| Second | What it does | High byte | Low byte |
+| --- | --- | --- | --- |
+| OR | sets the bits, so later parts repeat | bits | bits |
+| XOR | flips the bits: swaps parts, plays parts backwards | bits, the top one for the right side only | bits |
+| MSK | uses the first instruction only in some eighths of the memory | one bit for each eighth | delay |
+| SUB | reads further back: an echo | delay on the left | delay on the right |
+
+**Bits in bars.** With sync on and the cycle at 1/1, the memory is one bar. The first bit is then half a bar, the second a
+quarter, the third an eighth, and so on. `and 8000` plays the first half twice. `xor 4000` swaps every two quarters.
+`xor 1fff` plays every eighth backwards.
+
+**Delays and depths** use an exponential scale: 10 (hex) more is twice as long. With the memory as long as one bar:
+
+| Byte | f0 | e8 | e0 | d8 | d0 | c0 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Delay | 1/2 | 3/8 | 1/4 | 3/16 | 1/8 | 1/16 |
+
+**Speeds** in MUL: `0100` is as it was, `0080` half, `0200` double, `0180` a fifth up, `8100` backwards.
+
+### The other seven
+
+| Core | Works on | First instruction | Second instruction |
+| --- | --- | --- | --- |
+| **bit** | the 12 bits of each sample | AND clears, MUL multiplies and wraps, ROL clears bits that move with every sixteenth, RND flips at random | OR sets, XOR flips, CRU crushes some eighths, SUB takes away and wraps |
+| **seq** | eight steps, a hex digit each | steps 1 to 4: ALL always, 1:2 and 1:4 every second or fourth cycle, RND now and then | steps 5 to 8, the same |
+| **tap** | 32 echoes, a bit each | the left side: 16T, 32T and 64T for how far apart, ROM for the reflections of a room | the right side |
+| **rng** | the level | a ring modulator: SIN, TRI, SQR, or RND steps | RNG a second ring, FM bends the first, TRM tremolo, SUB a delay |
+| **pit** | the pitch, with two grains | BTH both sides, L/R one each, DUO two voices, RND either | GRN how long a grain is, REV grains backwards, JIT scattered, SUB a delay |
+| **vox** | the vowels of a mouth, a hex digit for each eighth | whose mouth: MAN, WMN, CHD, GNT | what speaks: BUZ a buzz, MIX both, WHI a whisper, OCT a low buzz |
+| **usr** | a formula that you write | what it is: ADR the address, DEL a delay, AMP the level, GEN the sound itself | OR, XOR, MSK and SUB as on cpu |
+
+In **seq** a digit is what an eighth of the cycle does: 0 plays on, 1 is mute, 2 backwards, 3 half speed, 4 double speed, 5
+to 7 rolls, and 8 to f play step 1 to 8 instead.
+
+In **vox** a digit is a mouth: 1 ah, 2 ae, 3 uh, 4 aw, 5 eh, 6 er, 7 ih, 8 ee, 9 oo, a uu, b l, c m, d n, e s, f sh. 0 is closed.
+
+The line under each instruction says what it does now, in notes, times or semitones.
+
+![The seq core](docs/panel/code-seq.png)
+
+## The console
+
+**tty** is a line to type on, with its own keys. `help` lists the commands, `man` and a core or an operator explains it.
+
+| Type | It does |
+| --- | --- |
+| `and 2000` or `osc 4080 sub e0e8` | sets the instructions |
+| `core tap` | takes another core |
+| `= t*(t>>8&a)` | writes a formula, and takes the usr core |
+| `mix 40`, `fb 60`, `freq 6000`, `sync dotted`, `cycle 1/2`, `filter`, `keys bits` | sets a control, or shows it without a value |
+| `go b3` or `b3` | takes a program |
+| `name glass bottom` | names the program |
+| `ls`, `load 2` | lists the bank files, loads one |
+| `show` | shows the whole program |
+| `rnd bits copy paste clr undo redo bounce wipe reset` | one word each. `wipe` empties the memory |
+
+A formula has up to 47 characters and works on whole numbers of 32 bits: `t` is the place of the clock (0 to 65535), `n` counts
+the cycles, `a` and `b` are the two operands, with `+ - * / % & | ^ ~ << >> < > ( )` in C's order and hex numbers like `0xff`.
+
+![The console](docs/panel/tty.png)
+
+## The other controls
+
+- **Freq** is the clock, 0 to 352.8 kHz. The middle is 44.1 kHz, where the memory lasts 1.49 seconds. Below, sound folds
+  over, on purpose. Above, everything gets shorter and cleaner.
+- **Sync** fits the memory to the song: straight, dotted or triplet, with **cycle** from 8/1 to 1/8. While the song plays,
+  the same place in the bar is always the same place in the memory. If the clock would have to run faster than it can, the
+  memory lasts twice as long instead.
+- **Reverse** counts backwards. **Protect** stops writing. **Reset** goes back to the first place whenever it changes.
+- **Bounce** records what the core makes for one whole cycle and puts it into the memory: protected, on the cpu core, with
+  both instructions at NOP. Then you can cut up the result. **Undo** brings the old memory and the instructions back.
+- **Input** and **output** go from −54 to +54 dB, finest around the middle, each into a soft clipper.
+- **Limiter** holds the level before the clipper. With it off, a loud input is crushed.
+- **Filter** is a low-pass to the left and a high-pass to the right. Its place is before the memory, in the feedback only, or
+  after the memory.
+- **Feedback** goes to 110 %. **Flip** swaps the sides on each round, **invert** turns the phase over.
+- **Mix** goes from dry to wet. The dry sound takes the same small delay as the wet one, so the two add up without a comb.
+
+## Programs
+
+All thirty programs can be edited and are saved with the project, as they stand. Changing to another one keeps what you did
+to the last. On **bank**: **copy** and **paste** a program, **rnd** writes two new instructions, **bits** only new operands,
+**clr** makes a program do nothing, and **undo** and **redo** take back what was done on the panel. Turning an encoder is not
+part of undo.
+
+The programs are also the plug-in's presets. A preset puts one program back in its place as it came and chooses it.
+DriftOS loads a preset into a fresh copy of the plug-in, so the other programs start over too. To move between programs you
+have edited, use the bank page or the PROGRAM encoder. A MIDI program change from 0 to 29 chooses one too.
+
+**Bank files.** re:encode reads the bank files (`.p8bank`) of the plug-in it learned from. Put your own in
+the folder `Presets/re-encode` at the root of the stick, and tap **files** on the bank page or type `ls`. All thirty programs
+come in at once, and undo brings yours back. A bank that needs its own firmware is refused: re:encode does not run other code.
+
+![The bank page](docs/panel/bank.png)
+
+## Playing it with notes
+
+**Keys**, on the clock page (NOTES in the host), sets what notes do. Note 60 is the root.
+
+| Keys | A note |
+| --- | --- |
+| off | does nothing |
+| bits | flips a bit: 16 notes from the root for the first instruction, the next 16 for the second |
+| freq | sets the clock's pitch while it is held, with pitch bend. With protect on, the memory plays like a sample |
+| program | takes a program: the root is a0 |
+| restart | goes back to the start of the memory |
+
+re:encode is an effect, and also loads on a **PLUGIN** track. There the pads and the sequencer play it, and it takes the live
+input. The host must support `org.sixteen.audio-input/1` for that.
+
+## Saved with the project
+
+The thirty programs take about 7 KB. While protect is on, the memory is saved too, which adds 197 KB.
+
+## Install
+
+Take the SP-16 ZIP, unzip it on your computer, and drag `re-encode.clap` and the `re-encode` folder into the `Plugins` folder
+at the root of the stick.
+
+## Build and test
+
+A desktop build with its tests:
+
+```sh
+cmake -S . -B build && cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The SP-16 build, in a container with the GCC 13.3 cross compiler for `arm-linux-gnueabi` and a glibc 2.13 sysroot. The
+script also checks the file and runs both test programs, and the conformance checker if you name it, on an emulated
+Cortex-A9:
+
+```sh
+docker run --rm -v "$PWD":/work -w /work sp16-toolchain:v2-gcc13 sh tools/unit-check.sh
+```
+
+The release ZIP, `build-unit/re-encode-<version>-SP-16.zip`:
+
+```sh
+docker run --rm -v "$PWD":/work -w /work sp16-toolchain:v2-gcc13 cmake --build build-unit --target sp16-zip
+```
+
+`re-encode-plugin-test <plug-in> --render FOLDER` writes a WAV of every program, `--shots FOLDER` pictures of the panel, and
+`--levels` a table of how loud each program is. `tools/sanitize.sh` runs the tests with the address, undefined-behaviour and
+thread sanitizers.
+
+## Cost
+
+`tools/cost.sh plugin` counts the instructions of each block for every program, every core and the panel, on an emulated
+Cortex-A9. How long that takes on an SP-16 is not measured yet.
+
+[docs/design.md](docs/design.md) explains how it works, what is documented and what is a guess.
+
+## Donate
+
+If re:encode is useful to you, you can support its development at <https://ko-fi.com/hdslave>.
+
+## Licence
+
+MIT, see [LICENSE.txt](LICENSE.txt). [THIRD_PARTY.md](THIRD_PARTY.md) names the work by others that re:encode draws on.
+"TORAIZ" and "SP-16" are names of their owners' products. re:encode is an independent project.

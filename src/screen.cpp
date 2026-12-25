@@ -1,0 +1,1149 @@
+// SPDX-License-Identifier: MIT
+#include "screen.h"
+
+#include "banks.h"
+#include "font.h"
+#include "reencode.h"
+#include "words.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iterator>
+
+namespace reencode
+{
+
+namespace
+{
+// Light letters on a dark ground, and one colour for what is set. Amber is what holds on to something, red what is too loud
+// or recording.
+constexpr uint32_t kGround = 0xff0b0e0d, kLine = 0xff27302c, kEdge = 0xff57645e;
+constexpr uint32_t kText = 0xffdfe6e0, kSoft = 0xff9fada5, kFaint = 0xff5c6a63;
+constexpr uint32_t kSet = 0xff62f2a4, kHold = 0xffffb42e, kHot = 0xffff5d4f;
+
+// The rows of the page
+constexpr int kStripTop = 26, kMiddleTop = 64, kBarTop = 204, kTabTop = 243, kFoot = 285;
+constexpr int kRow = 70;                      // of an instruction
+constexpr int kBitsFrom = 192, kBitWide = 34; // sixteen, with a gap after every fourth
+constexpr int kKeysTop = 98, kKeysHigh = 36;  // of the console
+constexpr int kKeysWide = 14;
+constexpr int kLineHigh = 24;
+
+const char* const kTabNames[] = {"code", "clock", "signal", "bank", "tty"};
+const char* const kActionNames[] = {"copy", "paste", "rnd", "bits", "clr", "undo", "redo"};
+constexpr ReEncode::Action kActionOf[] = {ReEncode::kCopy,  ReEncode::kPaste, ReEncode::kRandom, ReEncode::kRandomBits,
+                                          ReEncode::kClear, ReEncode::kUndo,  ReEncode::kRedo};
+const char* const kCoreIs[kCores] = {"read address", "sample bits", "eight steps", "32 echoes", "modulation", "two grains", "mouth shapes", "a formula"};
+
+const char* const kKeyRows[4] = {"1234567890-=()", "qwertyuiop+*/%", "asdfghjkl&|^~:", "zxcvbnm.<>\1\2\3\4"};
+const char* const kKeyWords[] = {"", "sp", "del", "up", "ret"}; // \1 to \4
+
+float F(double v) { return static_cast<float>(v); }
+int choice(double v) { return static_cast<int>(v + 0.5); }
+
+void lowered(char* to, size_t size, const char* from)
+{
+    std::snprintf(to, size, "%s", from);
+    for (; *to; ++to)
+        if (*to >= 'A' && *to <= 'Z')
+            *to = static_cast<char>(*to + 32);
+}
+// In the middle of an area, as capitals stand.
+void middle(Canvas& c, const Rect& r, const char* s, int dot, uint32_t ink)
+{
+    c.text(r.x + (r.w - Canvas::textWidth(s, dot)) / 2, r.y + (r.h - kCapital * dot) / 2, s, dot, ink);
+}
+void frame(Canvas& c, const Rect& r, uint32_t ink)
+{
+    c.fill({r.x, r.y, r.w, 2}, ink);
+    c.fill({r.x, r.y + r.h - 2, r.w, 2}, ink);
+    c.fill({r.x, r.y, 2, r.h}, ink);
+    c.fill({r.x + r.w - 2, r.y, 2, r.h}, ink);
+}
+// A word that is a key: a block when it is on, and only the word when it is off.
+void key(Canvas& c, const Rect& r, const char* s, bool on, uint32_t block, uint32_t ink = kText)
+{
+    if (on)
+        c.fill(r, block);
+    middle(c, r, s, 2, on ? kGround : ink);
+}
+
+int bitAt(int bit) { return kBitsFrom + bit * kBitWide + bit / 4 * 12; }
+
+// The stages of the way of the sound. The upper row runs from left to right, the lower one, the feedback, back.
+enum Stage
+{
+    sInput,
+    sFilterIn,
+    sLimiter,
+    sCore,
+    sFilterOut,
+    sOutput,
+    sMix,
+    sInvert,
+    sFlip,
+    sAmount,
+    sFilterBack,
+    kStages
+};
+constexpr int kStageWide = 98, kStageHigh = 48, kStageStep = 112;
+Rect stage(int s)
+{
+    return s < sInvert ? Rect{6 + s * kStageStep, kMiddleTop + 8, kStageWide, kStageHigh}
+                       : Rect{6 + (s - sInvert + 1) * kStageStep, kMiddleTop + 84, kStageWide, kStageHigh};
+}
+constexpr int kWire = 34; // below the top of a stage
+constexpr int kMeter = 78;
+Rect meterOf(int s) { return {stage(s).x + 10, stage(s).y + 29, kMeter, 12}; }
+Rect optionOf(int row, int i, int n) { return {96 + i * 680 / n, kMiddleTop + 4 + row * 46, 680 / n - 4, 40}; }
+Rect cellOf(int i) { return {72 + i % 5 * 142, kMiddleTop + 1 + i / 5 * 69, 138, 68}; }
+Rect bankKey(int i) { return {4, kMiddleTop + 1 + i * 46, 58, 45}; }
+Rect coreOf(int i) { return {i % 4 * 195 + 2, kMiddleTop + 1 + i / 4 * 69, 191, 68}; }
+Rect fileOf(int i) { return {i % 2 * 390 + 2, kMiddleTop + 1 + i / 2 * 35, 386, 34}; }
+constexpr int kFilesShown = 6;
+Rect fileKey(int i) { return {i * 260 + 2, kMiddleTop + 106, 256, 34}; } // back, before, next
+} // namespace
+
+// ---- Where everything is ----------------------------------------------------------------------------------------
+
+Rect ReEncodeScreen::at(int x, int y, int w, int h) const
+{
+    if (width_ == 780 && height_ == 285)
+        return {x, y, w, h};
+    const int x0 = x * width_ / 780, y0 = y * height_ / 285;
+    return {x0, y0, (x + w) * width_ / 780 - x0, (y + h) * height_ / 285 - y0};
+}
+
+Rect ReEncodeScreen::area(int panel) const
+{
+    const bool tty = tab_ == kTty;
+    switch (panel)
+    {
+    case kStatus: return at(0, 0, 780, kStripTop);
+    case kStrip: return tty ? Rect{} : at(0, kStripTop, 780, kMiddleTop - kStripTop);
+    case kMiddle: return ! tty ? at(0, kMiddleTop, 780, kBarTop - kMiddleTop) : keys_ ? at(0, kKeysTop, 780, kTabTop - kKeysTop) : Rect{};
+    case kBar: return tty ? Rect{} : at(0, kBarTop, 780, kTabTop - kBarTop);
+    case kTabBar: return at(0, kTabTop, 780, kFoot - kTabTop);
+    default: break;
+    }
+    const int which = panel - kLive1;
+    if (over_ != kNothing)
+        return {};
+    switch (tab_)
+    {
+    case kCode: return which < 2 ? at(bitAt(0), kMiddleTop + which * kRow + 42, bitAt(15) + kBitWide - bitAt(0), 4) : Rect{};
+    case kSignal:
+    {
+        const Rect r = meterOf(which == 0 ? sInput : which == 1 ? sOutput : sLimiter);
+        return at(r.x, r.y, r.w, r.h);
+    }
+    case kTty: return which == 0 ? at(0, kStripTop, 780, (keys_ ? kKeysTop : kTabTop) - kStripTop) : Rect{};
+    default: return {};
+    }
+}
+
+void ReEncodeScreen::open(int width, int height)
+{
+    width_ = std::max(1, width);
+    height_ = std::max(1, height);
+    valid_ = false;
+    endDrag(); // a new canvas: everything is somewhere else now
+    plugin_.screenOpen(true);
+    plugin_.suggestPage(static_cast<uint32_t>(page()));
+}
+
+void ReEncodeScreen::close()
+{
+    endDrag();
+    plugin_.screenOpen(false);
+}
+
+void ReEncodeScreen::turnTo(int tab, int over)
+{
+    tab_ = tab;
+    over_ = over;
+    valid_ = false;
+    plugin_.screenChanged();
+}
+
+void ReEncodeScreen::bounced() { console_.say(Console::kAnswer, "bounced: the recording plays now, protected"); }
+
+// ---- What there is to see ---------------------------------------------------------------------------------------
+
+ReEncodeScreen::Look ReEncodeScreen::look()
+{
+    plugin_.collect();
+    Look l;
+    std::memset(static_cast<void*>(&l), 0, sizeof l);
+    plugin_.shown(l.v);
+    const int program = choice(l.v[pProgram]);
+    if (program != bankOf_)
+    {
+        bankOf_ = program;
+        bank_ = program / 10;
+    }
+    l.tab = static_cast<uint8_t>(tab_);
+    l.over = static_cast<uint8_t>(over_);
+    l.bank = static_cast<uint8_t>(bank_);
+    l.file = static_cast<uint8_t>(file_);
+    l.keys = keys_;
+    Engine::View& e = plugin_.view();
+    auto column = [&](uint32_t place) { return static_cast<int16_t>(6 + ((place & 0xffff) * 768u >> 16)); };
+    if (tab_ != kTty)
+    {
+        l.write = column(e.write.load(std::memory_order_relaxed));
+        l.left = column(e.readLeft.load(std::memory_order_relaxed) >> 4);
+        l.right = column(e.readRight.load(std::memory_order_relaxed) >> 4);
+        for (int i = 0; i < kStripBins; ++i)
+            l.bins[i] = static_cast<uint8_t>(13.0f * std::sqrt(F(e.bins[i].load(std::memory_order_relaxed)) / 255.0f) + 0.5f);
+    }
+    if (tab_ == kCode)
+        for (int i = 0; i < 2; ++i)
+            l.lamps[i] = e.lamps[i].load(std::memory_order_relaxed);
+    // The meters: peaks since the last picture, which fall by a tenth each time.
+    in_ = std::max(e.input.exchange(0.0f, std::memory_order_relaxed), in_ * 0.88f);
+    out_ = std::max(e.output.exchange(0.0f, std::memory_order_relaxed), out_ * 0.88f);
+    clipIn_ = in_ > 1.0f ? 12 : std::max(0, clipIn_ - 1);
+    clipOut_ = out_ > 1.0f ? 12 : std::max(0, clipOut_ - 1);
+    if (tab_ == kSignal)
+    {
+        auto pixels = [](float peak) { // 48 dB, in blocks of six
+            const float part = peak <= 0.004f ? 0.0f : std::min(1.0f, 1.0f + 20.0f * std::log10(peak) / 48.0f);
+            return static_cast<int16_t>(static_cast<int>(part * (kMeter / 6) + 0.5f) * 6);
+        };
+        l.in = pixels(in_);
+        l.out = pixels(out_);
+        l.clipIn = clipIn_ > 0;
+        l.clipOut = clipOut_ > 0;
+        l.gain = static_cast<int16_t>(static_cast<int>((1.0f - std::min(1.0f, e.gain.load(std::memory_order_relaxed))) * (kMeter / 6) + 0.5f) * 6);
+    }
+    l.hertz = e.clock.load(std::memory_order_relaxed);
+    if (l.hertz <= 0.0f && choice(l.v[pSync]) == kSyncOff)
+        l.hertz = static_cast<float>(clockHertz(l.v[pFreq]));
+    const uint32_t left = e.bounced.load(std::memory_order_relaxed);
+    l.bounce = static_cast<int16_t>(! plugin_.bouncing() ? -1 : left == 0 ? 0 : (kFrames - static_cast<int>(left)) * 100 / kFrames);
+    for (int i = 0; i < static_cast<int>(std::size(kActionOf)); ++i)
+        l.actions = static_cast<uint16_t>(l.actions | plugin_.can(kActionOf[i], program) << i);
+    l.names = notes_;
+    for (int i = 0; i < kPrograms; ++i)
+        if (i == program || (tab_ == kBank && i / 10 == bank_))
+            for (const char* s = plugin_.nameOf(i); *s; ++s)
+                l.names = l.names * 31 + static_cast<uint8_t>(*s);
+    if (tab_ == kTty)
+        l.console = console_.revision();
+    return l;
+}
+
+bool ReEncodeScreen::differs(int panel, const Look& a, const Look& b) const
+{
+    auto changed = [&](std::initializer_list<uint32_t> list) {
+        return std::any_of(list.begin(), list.end(), [&](uint32_t p) { return a.v[p] != b.v[p]; });
+    };
+    const bool clock = a.hertz != b.hertz || changed({pSync, pCycle});
+    const bool code = changed({pCore, pOp1, pHigh1, pLow1, pOp2, pHigh2, pLow2, pText, pText + 1, pText + 2, pText + 3, pText + 4, pText + 5, pText + 6, pText + 7});
+    switch (panel)
+    {
+    case kStatus: return clock || a.names != b.names || changed({pProgram});
+    case kStrip:
+        return a.write != b.write || a.left != b.left || a.right != b.right || std::memcmp(a.bins, b.bins, sizeof a.bins) != 0 || changed({pProtect});
+    case kBar: return a.actions != b.actions || a.bounce != b.bounce || a.over != b.over || changed({pCore, pProtect, pReverse, pReset});
+    case kTabBar: return false; // a turn to another tab paints everything
+    case kLive1:
+    case kLive2:
+        if (tab_ == kCode)
+            return a.lamps[panel - kLive1] != b.lamps[panel - kLive1];
+        if (tab_ == kTty)
+            return a.console != b.console;
+        return panel == kLive1 ? a.in != b.in || a.clipIn != b.clipIn : a.out != b.out || a.clipOut != b.clipOut;
+    case kLive3: return a.gain != b.gain;
+    default:
+        switch (tab_)
+        {
+        case kCode: return over_ == kCoreList ? changed({pCore}) : code || clock;
+        case kClock: return changed({pFreq, pSync, pCycle, pNotes});
+        case kSignal: return changed({pCore, pLimiter, pFilter, pPlace, pFeedback, pFlip, pInvert, pMix});
+        case kBank: return a.bank != b.bank || a.file != b.file || a.names != b.names || changed({pProgram});
+        default: return false;
+        }
+    }
+}
+
+uint32_t ReEncodeScreen::paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, uint32_t most)
+{
+    plugin_.screenRendered(); // from here on, a change asks for a new render
+    if (most == 0)
+    {
+        // No room to report a rectangle: paint nothing, so that no pixel changes unreported.
+        if (full)
+            valid_ = false;
+        return 0;
+    }
+    if (c.width() != width_ || c.height() != height_)
+        open(c.width(), c.height());
+    const Look now = look();
+    full = full || ! valid_;
+    const Rect whole = {0, 0, c.width(), c.height()};
+    Rect painted[kPanels];
+    uint32_t count = 0;
+    if (full)
+    {
+        c.setClip(whole);
+        c.fill(whole, kGround);
+    }
+    bool under = false; // the middle was painted: what moves on it has to come back
+    for (int p = 0; p < kPanels; ++p)
+    {
+        const bool moving = p >= kLive1 && p <= kLive3, on = moving && tab_ != kTty;
+        if (! full && ! (on && under) && ! differs(p, now, shown_))
+            continue;
+        const Rect r = area(p).intersect(whole);
+        if (r.empty())
+            continue;
+        c.setClip(r); // a panel cannot paint outside its own rectangle
+        if (! full)
+            c.fill(r, kGround);
+        draw(c, p, now);
+        if (p == kMiddle)
+            under = true;
+        if (! (on && under))
+            painted[count++] = r;
+    }
+    shown_ = now;
+    valid_ = true;
+
+    auto out = [](const Rect& r) {
+        return sixteen_screen_rect_t{static_cast<int16_t>(r.x), static_cast<int16_t>(r.y), static_cast<uint16_t>(r.w),
+                                     static_cast<uint16_t>(r.h)};
+    };
+    if (full)
+    {
+        dirty[0] = out(whole);
+        return 1;
+    }
+    if (count > most)
+    {
+        Rect all;
+        for (uint32_t i = 0; i < count; ++i)
+            all = all.unite(painted[i]);
+        dirty[0] = out(all);
+        return 1;
+    }
+    for (uint32_t i = 0; i < count; ++i)
+        dirty[i] = out(painted[i]);
+    return count;
+}
+
+// ---- Drawing ----------------------------------------------------------------------------------------------------
+
+void ReEncodeScreen::draw(Canvas& c, int panel, const Look& v)
+{
+    switch (panel)
+    {
+    case kStatus: drawStatus(c, v); return;
+    case kStrip: drawStrip(c, v); return;
+    case kBar: drawBar(c, v); return;
+    case kTabBar: drawTabs(c, v); return;
+    case kMiddle:
+        switch (tab_)
+        {
+        case kCode:
+            if (over_ == kCoreList)
+                return drawCores(c, v);
+            drawInstruction(c, 0, v);
+            drawInstruction(c, 1, v);
+            return;
+        case kClock: drawClock(c, v); return;
+        case kSignal: drawSignal(c, v); return;
+        case kBank: over_ == kFiles ? drawFiles(c, v) : drawBank(c, v); return;
+        default: drawKeys(c); return;
+        }
+    default: break;
+    }
+    if (tab_ == kCode)
+        return drawLamps(c, panel - kLive1, v);
+    if (tab_ == kTty)
+        return drawLines(c);
+    // Meters in blocks
+    const Rect r = area(panel);
+    const int full = panel == kLive1 ? v.in : panel == kLive2 ? v.out : v.gain;
+    const uint32_t ink = panel == kLive3 ? kHold : (panel == kLive1 ? v.clipIn : v.clipOut) ? kHot : kSet;
+    for (int x = 0; x < kMeter; x += 6)
+    {
+        const bool lit = panel == kLive3 ? x >= kMeter - full : x < full;
+        const Rect block = at(meterOf(panel == kLive1 ? sInput : panel == kLive2 ? sOutput : sLimiter).x + x, 0, 4, 1);
+        c.fill({block.x, r.y, block.w, r.h}, lit ? ink : kLine);
+    }
+}
+
+// The program, and how long the memory is at the clock's speed. The host's own key lies over the right corner.
+void ReEncodeScreen::drawStatus(Canvas& c, const Look& v)
+{
+    const Rect r = at(8, 5, 722, 16);
+    const int program = choice(v.v[pProgram]);
+    char s[64], name[kNameSize];
+    lowered(name, sizeof name, plugin_.nameOf(program));
+    std::snprintf(s, sizeof s, "%c%d %s", 'a' + program / 10, program % 10, name);
+    c.text(r.x, r.y, s, 2, kText);
+    const double hz = static_cast<double>(v.hertz);
+    if (hz <= 1.0)
+        std::snprintf(s, sizeof s, "no clock yet");
+    else
+    {
+        const double seconds = kFrames / hz;
+        char speed[24];
+        kParamTable[pFreq].toText(clockKnob(hz), speed, sizeof speed);
+        for (char *from = speed, *to = speed;; ++from)
+            if (*from != ' ' && (*to++ = *from) == 0)
+                break;
+        std::snprintf(s, sizeof s, seconds < 1.0 ? "%s %.0fms" : seconds < 10.0 ? "%s %.2fs" : "%s %.1fs", speed, seconds < 1.0 ? seconds * 1000.0 : seconds);
+        lowered(s, sizeof s, std::string(s).c_str());
+    }
+    c.text(r.x + r.w - Canvas::textWidth(s, 2), r.y, s, 2, kSoft);
+}
+
+// How loud the memory is from its first place to its last, where the clock is, and where each side is read.
+void ReEncodeScreen::drawStrip(Canvas& c, const Look& v)
+{
+    constexpr int kFootOf = kStripTop + 29; // of the bars
+    for (int i = 0; i < kStripBins; ++i)
+    {
+        const int high = std::max<int>(1, v.bins[i]) * 2;
+        c.fill(at(6 + i * 6, kFootOf - high, 4, high), v.bins[i] ? kEdge : kLine);
+    }
+    for (int i = 0; i <= 8; ++i)
+        c.fill(at(6 + i * 96 - (i == 8 ? 2 : 0), kFootOf + 3, 2, i % 4 == 0 ? 6 : 4), kEdge);
+    const uint32_t ink = v.v[pProtect] > 0.5 ? kHold : kSet;
+    c.fill(at(v.write - 1, kStripTop, 4, 30), ink);
+    // The left side is read where the upper mark is, the right side at the lower one.
+    c.fill(at(v.left - 1, kStripTop, 2, 16), kText);
+    c.fill(at(v.left - 4, kStripTop, 8, 4), kText);
+    c.fill(at(v.right - 1, kStripTop + 16, 2, 14), kText);
+    c.fill(at(v.right - 4, kStripTop + 30, 8, 4), kText);
+}
+
+// An operator and its operand, the operand bit by bit, and in words what they do.
+void ReEncodeScreen::drawInstruction(Canvas& c, int slot, const Look& v)
+{
+    double program[kProgramValues];
+    for (int k = 0; k < kProgramValues; ++k)
+        program[k] = v.v[kInProgram[k]];
+    const int core = choice(program[iCore]), op = choice(program[slot ? iOp2 : iOp1]);
+    const int word = choice(program[slot ? iHigh2 : iHigh1]) << 8 | choice(program[slot ? iLow2 : iLow1]);
+    const int top = kMiddleTop + slot * kRow;
+    char s[96];
+    const Rect name = at(8, top + 10, 70, 24);
+    lowered(s, sizeof s, opName(core, slot, op));
+    c.text(name.x, name.y, s, 3, op ? kText : kFaint);
+    std::snprintf(s, sizeof s, "%04x", static_cast<unsigned>(word));
+    c.text(at(86, top, 1, 1).x, name.y, s, 3, op ? kText : kFaint);
+    for (int i = 0; i < 16; ++i)
+    {
+        const bool set = word >> (15 - i) & 1;
+        const Rect cell = at(bitAt(i) + 1, top + 4, kBitWide - 2, 36);
+        if (set)
+            c.fill(cell, op ? kSet : kFaint);
+        middle(c, {cell.x + 1, cell.y, cell.w, cell.h}, set ? "1" : "0", 3, set ? kGround : kFaint);
+    }
+    // Cores that go by digits have a word for each. For the others it is one sentence.
+    const int below = at(0, top + 49, 1, 1).y;
+    c.text(at(8, 0, 1, 1).x, below, ";", 2, kFaint);
+    const int from = at(29, 0, 1, 1).x;
+    if (op && digitName(core, 0))
+    {
+        lowered(s, sizeof s, core == kSeq ? op == 2 ? "every 2nd" : op == 3 ? "every 4th" : op == 4 ? "at random" : "always" : opName(core, slot, op));
+        c.text(from, below, s, 2, kSoft);
+        for (int d = 0; d < 4; ++d)
+        {
+            const Rect four = at(bitAt(d * 4), top + 49, 4 * kBitWide, 16);
+            middle(c, four, digitName(core, word >> (12 - 4 * d) & 15), 2, kSoft);
+        }
+        return;
+    }
+    if (core == kUsr && slot == 0)
+    {
+        char text[kFormulaSize];
+        valuesToText(program + iText, text);
+        std::snprintf(s, sizeof s, "= %s", text[0] ? text : "...");
+        c.text(from, below, s, 2, op ? kSet : kFaint);
+        return;
+    }
+    comment(program, slot, static_cast<double>(v.hertz), s, sizeof s);
+    c.text(from, below, s, 2, op ? kSoft : kFaint);
+}
+
+// What the address, the sample or the step is at this moment, after each instruction.
+void ReEncodeScreen::drawLamps(Canvas& c, int slot, const Look& v)
+{
+    const Rect r = area(kLive1 + slot);
+    for (int i = 0; i < 16; ++i)
+    {
+        const Rect lamp = at(bitAt(i) + 1, 0, kBitWide - 2, 1);
+        c.fill({lamp.x, r.y, lamp.w, r.h}, v.lamps[slot] >> (15 - i) & 1 ? kText : kLine);
+    }
+}
+
+void ReEncodeScreen::drawCores(Canvas& c, const Look& v)
+{
+    for (int i = 0; i < kCores; ++i)
+    {
+        const Rect r = coreOf(i);
+        const bool on = i == choice(v.v[pCore]);
+        const Rect a = at(r.x, r.y, r.w, r.h);
+        if (on)
+            c.fill(a, kSet);
+        else
+            c.fill(at(r.x, r.y, r.w, 2), kLine);
+        char s[8];
+        lowered(s, sizeof s, coreName(i));
+        c.text(a.x + 6, a.y + 12, s, 3, on ? kGround : kText);
+        c.text(a.x + 6, a.y + 44, kCoreIs[i], 2, on ? kGround : kSoft);
+    }
+}
+
+void ReEncodeScreen::drawClock(Canvas& c, const Look& v)
+{
+    static const char* const kSyncWords[kSyncs] = {"free", "dotted", "triplet", "straight"};
+    const int sync = choice(v.v[pSync]);
+    const auto label = [&](int row, const char* s) { c.text(at(8, 0, 1, 1).x, at(0, kMiddleTop + 16 + row * 46, 1, 1).y, s, 2, kSoft); };
+    const auto place = [&](const Rect& r) { return at(r.x, r.y, r.w, r.h); };
+    label(0, "sync");
+    for (int i = 0; i < kSyncs; ++i)
+        key(c, place(optionOf(0, i, kSyncs)), kSyncWords[i], i == sync, kSet);
+    if (sync != kSyncOff)
+    {
+        label(1, "cycle");
+        for (int i = 0; i < kCycles; ++i)
+            key(c, place(optionOf(1, i, kCycles)), choiceText(pCycle, i), i == choice(v.v[pCycle]), kSet);
+    }
+    else
+    {
+        label(1, "freq");
+        const Rect r = place(optionOf(1, 0, 1));
+        const int x = r.x + static_cast<int>(v.v[pFreq] * (r.w - 8));
+        for (int i = 0; i <= 32; ++i) // 44.1 kHz is in the middle
+            c.fill({r.x + 3 + i * (r.w - 8) / 32, r.y + (i % 8 == 0 ? 12 : 16), 2, i % 8 == 0 ? 16 : 8}, kEdge);
+        c.fill({r.x, r.y + r.h / 2 - 1, x - r.x, 2}, kSet);
+        c.fill({x, r.y + 4, 8, r.h - 8}, kSet);
+    }
+    label(2, "keys");
+    for (int i = 0; i < kNoteModes; ++i)
+    {
+        char s[16];
+        lowered(s, sizeof s, choiceText(pNotes, i));
+        key(c, place(optionOf(2, i, kNoteModes)), s, i == choice(v.v[pNotes]), kSet);
+    }
+}
+
+// The way of the sound. A stage that does nothing is no more than its name over the wire.
+void ReEncodeScreen::drawSignal(Canvas& c, const Look& v)
+{
+    const Rect in = stage(sInput), out = stage(sFilterOut), back = stage(sFilterBack), last = stage(sMix);
+    const int wire = in.y + kWire, low = back.y + kWire;
+    const bool loops = v.v[pFeedback] > 0.0;
+    const uint32_t ink = loops ? kSoft : kLine;
+    c.fill(at(in.x + in.w, wire, last.x - in.x - in.w, 2), kSoft);
+    // The feedback leaves behind the core, goes round the filter at the output and comes back ahead of the first one.
+    const int leave = out.x - 8, right = back.x + back.w + 6, enter = in.x + in.w + 6, over = back.y - 14;
+    c.fill(at(leave, wire + 2, 2, over - wire - 2), ink);
+    c.fill(at(leave, over, right - leave + 2, 2), ink);
+    c.fill(at(right, over, 2, low - over), ink);
+    c.fill(at(enter, low, right - enter + 2, 2), ink);
+    c.fill(at(enter, wire + 2, 2, low - wire - 2), ink);
+    c.fill(at(enter - 3, wire - 3, 8, 8), kSoft);
+
+    const auto box = [&](int s, const char* name, bool on, uint32_t edge = kEdge) {
+        const Rect r = stage(s), a = at(r.x, r.y, r.w, r.h);
+        if (on)
+        {
+            c.fill(a, kGround);
+            frame(c, a, edge);
+        }
+        middle(c, at(r.x, r.y + 6, r.w, 16), name, 2, on ? kText : kFaint);
+    };
+    const auto part = [&](int s, double p, uint32_t lit) {
+        const Rect r = meterOf(s);
+        const int n = static_cast<int>(p * (kMeter / 6) + 0.5);
+        for (int i = 0; i < kMeter / 6; ++i)
+            c.fill(at(r.x + i * 6, r.y, 4, r.h), i < n ? lit : kLine);
+    };
+    const int place = choice(v.v[pPlace]);
+    const double filter = v.v[pFilter];
+    const auto shape = [&](int s, bool on) {
+        box(s, "filter", on);
+        if (! on)
+            return;
+        // What passes, from left to right, and the slope
+        const Rect r = meterOf(s);
+        const int corner = static_cast<int>((filter < 0.0 ? 1.0 + filter : filter) * (kMeter - 20) / 2.0) * 2;
+        if (std::fabs(filter) < static_cast<double>(kFilterDead))
+            c.fill(at(r.x, r.y, kMeter, 2), kSet);
+        else if (filter < 0.0)
+        {
+            c.fill(at(r.x, r.y, corner + 2, 2), kSet);
+            for (int i = 0; i < 6; ++i)
+                c.fill(at(r.x + corner + 2 + i * 2, r.y + i * 2, 2, 4 - 2 * (i == 5)), kSet);
+        }
+        else
+        {
+            c.fill(at(r.x + corner + 12, r.y, kMeter - corner - 12, 2), kSet);
+            for (int i = 0; i < 6; ++i)
+                c.fill(at(r.x + corner + 10 - i * 2, r.y + i * 2, 2, 4 - 2 * (i == 5)), kSet);
+        }
+    };
+    box(sInput, "input", true);
+    shape(sFilterIn, place == kPlaceIn);
+    box(sLimiter, "limit", true, v.v[pLimiter] > 0.5 ? kEdge : kLine);
+    char s[16];
+    lowered(s, sizeof s, coreName(choice(v.v[pCore])));
+    box(sCore, "core", true, kSet);
+    middle(c, at(stage(sCore).x, stage(sCore).y + 27, kStageWide, 16), s, 2, kSet);
+    shape(sFilterOut, place == kPlaceOut);
+    box(sOutput, "output", true);
+    box(sMix, "mix", true);
+    part(sMix, v.v[pMix], kSet);
+    shape(sFilterBack, place == kPlaceFeedback);
+    box(sAmount, "amount", loops);
+    if (loops)
+        part(sAmount, v.v[pFeedback] / kParamTable[pFeedback].max, v.v[pFeedback] > 0.9 ? kHold : kSet);
+    const auto sign = [&](int which, const char* name, const char* does, bool on) {
+        box(which, name, on);
+        if (on)
+            middle(c, at(stage(which).x, stage(which).y + 27, kStageWide, 16), does, 2, kSet);
+    };
+    sign(sFlip, "flip", "l<>r", v.v[pFlip] > 0.5);
+    sign(sInvert, "invert", "* -1", v.v[pInvert] > 0.5);
+}
+
+void ReEncodeScreen::drawBank(Canvas& c, const Look& v)
+{
+    const int now = choice(v.v[pProgram]);
+    for (int i = 0; i < 3; ++i)
+    {
+        const Rect r = bankKey(i), a = at(r.x, r.y, r.w, r.h);
+        const char s[2] = {static_cast<char>('a' + i), 0};
+        if (i == bank_)
+            c.fill({a.x, a.y, 4, a.h}, kSet);
+        middle(c, a, s, 3, i == bank_ ? kText : kFaint);
+    }
+    for (int i = 0; i < 10; ++i)
+    {
+        const Rect r = cellOf(i), a = at(r.x, r.y, r.w, r.h);
+        const int program = bank_ * 10 + i;
+        const bool on = program == now;
+        if (on)
+            c.fill(a, kSet);
+        else
+            c.fill(at(r.x, r.y, r.w, 2), kLine);
+        char s[kNameSize], id[4];
+        std::snprintf(id, sizeof id, "%c%d", 'a' + bank_, i);
+        c.text(a.x + 6, a.y + 6, id, 2, on ? kGround : kFaint);
+        // The name on two lines, parted at a space
+        lowered(s, sizeof s, plugin_.nameOf(program));
+        constexpr int kLetters = 9;
+        int n = static_cast<int>(std::strlen(s)), cut = std::min(n, kLetters);
+        if (n <= kLetters)
+        {
+            if (const char* gap = std::strchr(s, ' '))
+                cut = static_cast<int>(gap - s);
+        }
+        else
+            for (int k = kLetters; k > 0; --k)
+                if (s[k] == ' ')
+                {
+                    cut = k;
+                    break;
+                }
+        char line[kLetters + 1];
+        std::snprintf(line, sizeof line, "%.*s", cut, s);
+        c.text(a.x + 6, a.y + 26, line, 2, on ? kGround : kText);
+        const char* rest = s + cut;
+        while (*rest == ' ')
+            ++rest;
+        std::snprintf(line, sizeof line, "%s", rest);
+        c.text(a.x + 6, a.y + 46, line, 2, on ? kGround : kText);
+    }
+}
+
+void ReEncodeScreen::drawFiles(Canvas& c, const Look&)
+{
+    const auto line = [&](int row, const char* s, uint32_t ink) { c.text(at(8, 0, 1, 1).x, at(0, kMiddleTop + 10 + row * 28, 1, 1).y, s, 2, ink); };
+    if (files_.empty())
+    {
+        line(0, "no banks here", kText);
+        line(1, "put .p8bank files on the stick, in the folder", kSoft);
+        line(2, "Presets/re-encode", kSet);
+    }
+    for (int i = 0; i < kFilesShown && file_ + i < static_cast<int>(files_.size()); ++i)
+    {
+        const Rect r = fileOf(i), a = at(r.x, r.y, r.w, r.h);
+        c.fill(at(r.x, r.y, r.w, 2), kLine);
+        char s[27];
+        std::snprintf(s, sizeof s, "%s", files_[static_cast<size_t>(file_ + i)].c_str());
+        for (char* at = s; *at; ++at)
+            if (*at < ' ' || *at > '~')
+                *at = '?';
+        c.text(a.x + 6, a.y + 11, s, 2, kText);
+    }
+    char s[64];
+    const auto foot = [&](int i) { const Rect r = fileKey(i); return at(r.x, r.y, r.w, r.h); };
+    middle(c, foot(0), "back", 2, kText);
+    if (! note_.empty())
+    {
+        std::snprintf(s, sizeof s, "%s", note_.c_str());
+        c.text(foot(1).x, foot(1).y + 9, s, 2, kHold);
+    }
+    else if (static_cast<int>(files_.size()) > kFilesShown)
+    {
+        middle(c, foot(1), "<", 2, file_ > 0 ? kText : kFaint);
+        middle(c, foot(2), ">", 2, file_ + kFilesShown < static_cast<int>(files_.size()) ? kText : kFaint);
+    }
+}
+
+void ReEncodeScreen::drawLines(Canvas& c)
+{
+    const Rect r = area(kLive1);
+    const int rows = r.h / kLineHigh - 1;
+    int y = r.y + 4;
+    const int x = at(6, 0, 1, 1).x;
+    static constexpr uint32_t kInk[] = {kSoft, kText, kHold};
+    for (int i = rows - 1; i >= 0; --i, y += kLineHigh)
+        if (i < console_.count())
+            c.text(x, y, console_.line(i).text, 2, kInk[console_.line(i).tone]);
+    c.text(x, y, ">", 2, kSet);
+    c.text(x + 2 * 14, y, console_.typed(), 2, kText);
+    c.fill({x + 2 * 14 + Canvas::textWidth(console_.typed(), 2), y - 2, 12, 20}, kSet);
+}
+
+void ReEncodeScreen::drawKeys(Canvas& c)
+{
+    for (int row = 0; row < 4; ++row)
+        for (int i = 0; i < kKeysWide; ++i)
+        {
+            const char k = kKeyRows[row][i];
+            const char one[2] = {k, 0};
+            const bool word = k < ' ', letter = k >= 'a' && k <= 'z', digit = k >= '0' && k <= '9';
+            middle(c, at(i * 780 / kKeysWide, kKeysTop + row * kKeysHigh, 780 / kKeysWide, kKeysHigh), word ? kKeyWords[static_cast<int>(k)] : one, 2,
+                   word ? kSet : letter || digit ? kText : kSoft);
+        }
+    for (int row = 0; row < 4; ++row)
+        c.fill(at(0, kKeysTop + row * kKeysHigh, 780, 2), kLine);
+}
+
+void ReEncodeScreen::drawBar(Canvas& c, const Look& v)
+{
+    c.fill(at(0, kBarTop, 780, 2), kLine);
+    char s[24];
+    if (tab_ == kBank)
+    {
+        constexpr int n = static_cast<int>(std::size(kActionNames)) + 1;
+        for (int i = 0; i < n; ++i)
+        {
+            const Rect r = at(i * 780 / n + 2, kBarTop + 4, 780 / n - 4, kTabTop - kBarTop - 6);
+            if (i == n - 1)
+                key(c, r, "files", over_ == kFiles, kSet);
+            else
+                key(c, r, kActionNames[i], false, kSet, v.actions >> i & 1 ? kText : kFaint);
+        }
+        return;
+    }
+    const auto part = [&](int i) { return at(i * 130 + 2, kBarTop + 4, 126, kTabTop - kBarTop - 6); };
+    std::snprintf(s, sizeof s, "core %s", coreName(choice(v.v[pCore])));
+    lowered(s, sizeof s, std::string(s).c_str());
+    key(c, part(0), s, over_ == kCoreList, kText);
+    key(c, part(1), "protect", v.v[pProtect] > 0.5, kHold);
+    key(c, part(2), "reverse", v.v[pReverse] > 0.5, kSet);
+    key(c, part(3), "reset", false, kSet);
+    if (v.bounce >= 0)
+        std::snprintf(s, sizeof s, "rec %d%%", v.bounce);
+    else
+        std::snprintf(s, sizeof s, "bounce");
+    key(c, part(4), s, v.bounce >= 0, kHot);
+    key(c, part(5), "undo", false, kSet, v.actions >> 5 & 1 ? kText : kFaint);
+}
+
+void ReEncodeScreen::drawTabs(Canvas& c, const Look&)
+{
+    c.fill(at(0, kTabTop, 780, 2), kLine);
+    for (int i = 0; i < kTabs; ++i)
+    {
+        const Rect r = at(i * 156, kTabTop, 156, kFoot - kTabTop);
+        if (i == tab_)
+            c.fill({r.x, r.y, r.w, 4}, kSet);
+        middle(c, {r.x, r.y + 2, r.w, r.h - 2}, kTabNames[i], 2, i == tab_ ? kSet : kSoft);
+    }
+}
+
+// ---- Touch ------------------------------------------------------------------------------------------------------
+
+ReEncodeScreen::Target ReEncodeScreen::hitBar(int x) const
+{
+    using T = Target;
+    if (tab_ == kBank)
+    {
+        constexpr int n = static_cast<int>(std::size(kActionNames)) + 1;
+        const int i = std::min(x * n / 780, n - 1);
+        return i == n - 1 ? T{T::kOpen, -1, kFiles, {}} : T{T::kAct, -1, kActionOf[i], {}};
+    }
+    switch (std::min(x / 130, 5))
+    {
+    case 0: return {T::kOpen, -1, kCoreList, {}};
+    case 1: return {T::kNext, pProtect, 0, {}};
+    case 2: return {T::kNext, pReverse, 0, {}};
+    case 3: return {T::kNext, pReset, 0, {}};
+    case 4: return {T::kAct, -1, ReEncode::kBounce, {}};
+    default: return {T::kAct, -1, ReEncode::kUndo, {}};
+    }
+}
+
+ReEncodeScreen::Target ReEncodeScreen::hit(int x, int y) const
+{
+    using T = Target;
+    // Back to the picture's own measure
+    x = std::clamp(x * 780 / width_, 0, 779);
+    y = std::clamp(y * 285 / height_, 0, 284);
+    if (y >= kTabTop)
+        return {T::kTab, -1, x / 156, {}};
+    if (y < kStripTop)
+        return x < 520 ? T{T::kTab, -1, kBank, {}} : T{T::kTab, -1, kClock, {}};
+    if (tab_ == kTty)
+    {
+        if (! keys_ || y < kKeysTop)
+            return {T::kKeys, -1, 0, {}};
+        return {T::kKey, -1, kKeyRows[std::min((y - kKeysTop) / kKeysHigh, 3)][x * kKeysWide / 780], {}};
+    }
+    if (y >= kBarTop)
+        return hitBar(x);
+    if (y < kMiddleTop)
+        return {};
+    // Where nothing is, the nearest thing counts: the gaps are narrow.
+    auto near = [&](const Rect& r) { return Rect{r.x - 7, r.y - 4, r.w + 14, r.h + 8}.contains(x, y); };
+    switch (tab_)
+    {
+    case kCode:
+    {
+        if (over_ == kCoreList)
+            return {T::kCore, -1, std::min((y - kMiddleTop) / kRow, 1) * 4 + x / 195, {}};
+        const int slot = y >= kMiddleTop + kRow;
+        const bool below = y >= kMiddleTop + slot * kRow + 47;
+        if (below && slot == 0 && choice(plugin_.value(pCore)) == kUsr)
+            return {T::kFormula, -1, 0, {}};
+        if (x < 78)
+            return {T::kNext, static_cast<int>(slot ? pOp2 : pOp1), 0, {}};
+        if (x < kBitsFrom - 8) // the digits, two at a time
+            return {T::kKnob, static_cast<int>((slot ? pHigh2 : pHigh1) + (x >= 128)), 0, at(0, 0, 130, 1)};
+        for (int i = 15; i >= 0; --i)
+            if (x >= bitAt(i) - (i % 4 == 0 ? 6 : 0))
+                return {T::kBit, static_cast<int>((slot ? pHigh2 : pHigh1) + (i >= 8)), 0x80 >> (i & 7), {}};
+        return {};
+    }
+    case kClock:
+    {
+        const auto row = [&](int r, int n) {
+            for (int i = 0; i < n; ++i)
+                if (near(optionOf(r, i, n)))
+                    return i;
+            return -1;
+        };
+        if (const int i = row(0, kSyncs); i >= 0)
+            return {T::kChoose, pSync, i, {}};
+        if (choice(plugin_.value(pSync)) == kSyncOff)
+        {
+            const Rect r = optionOf(1, 0, 1);
+            if (near(r))
+                return {T::kSlide, pFreq, 0, at(r.x + 4, r.y, r.w - 8, r.h)};
+        }
+        else if (const int i = row(1, kCycles); i >= 0)
+            return {T::kChoose, pCycle, i, {}};
+        if (const int i = row(2, kNoteModes); i >= 0)
+            return {T::kChoose, pNotes, i, {}};
+        return {};
+    }
+    case kSignal:
+    {
+        struct Part
+        {
+            int stage;
+            Target target;
+        };
+        static const Part kParts[] = {{sInput, {T::kKnob, pInput, 0, {}}},
+                                      {sFilterIn, {T::kPlace, pPlace, kPlaceIn, {}}},
+                                      {sLimiter, {T::kNext, pLimiter, 0, {}}},
+                                      {sCore, {T::kTab, -1, kCode, {}}},
+                                      {sFilterOut, {T::kPlace, pPlace, kPlaceOut, {}}},
+                                      {sOutput, {T::kKnob, pOutput, 0, {}}},
+                                      {sMix, {T::kKnob, pMix, 0, {}}},
+                                      {sFilterBack, {T::kPlace, pPlace, kPlaceFeedback, {}}},
+                                      {sAmount, {T::kKnob, pFeedback, 0, {}}},
+                                      {sFlip, {T::kNext, pFlip, 0, {}}},
+                                      {sInvert, {T::kNext, pInvert, 0, {}}}};
+        for (const Part& p : kParts)
+            if (near(stage(p.stage)))
+            {
+                Target t = p.target;
+                t.area = at(0, 0, 130, 1);
+                return t;
+            }
+        return {};
+    }
+    default:
+        if (over_ == kFiles)
+        {
+            for (int i = 0; i < 3; ++i)
+                if (near(fileKey(i)) && y >= fileKey(i).y)
+                    return i == 0 ? T{T::kOpen, -1, kFiles, {}} : T{T::kPaper, -1, i == 1 ? -kFilesShown : kFilesShown, {}};
+            const int i = std::min((y - kMiddleTop) / 35, 2) * 2 + x / 390;
+            return file_ + i < static_cast<int>(files_.size()) ? T{T::kFile, -1, file_ + i, {}} : T{};
+        }
+        if (x < 66)
+            return {T::kShowBank, -1, std::min((y - kMiddleTop) / 46, 2), {}};
+        return {T::kChoose, pProgram, bank_ * 10 + std::min((y - kMiddleTop) / 69, 1) * 5 + std::min(std::max(x - 70, 0) / 142, 4), {}};
+    }
+}
+
+void ReEncodeScreen::edit(const double* shown, int p, double value)
+{
+    if (value != shown[p])
+        plugin_.edit(shown, static_cast<uint32_t>(p), value, PluginBase::Gesture::Single);
+}
+
+void ReEncodeScreen::act(const Target& t)
+{
+    double v[kValues];
+    plugin_.shown(v); // the value and the program that it is in, of one moment
+    const double now = t.param >= 0 ? v[t.param] : 0.0;
+    switch (t.kind)
+    {
+    case Target::kBit: edit(v, t.param, choice(now) ^ t.value); break;
+    case Target::kNext: edit(v, t.param, now >= kParamTable[t.param].max ? 0.0 : now + 1.0); break;
+    case Target::kChoose:
+        // From the song's clock to a free one at the speed it had, to go on from there.
+        if (const float hz = plugin_.view().clock.load(std::memory_order_relaxed); t.param == pSync && t.value == kSyncOff && now > 0.5 && hz > 1.0f)
+        {
+            edit(v, pFreq, clockKnob(static_cast<double>(hz)));
+            plugin_.shown(v);
+        }
+        edit(v, t.param, t.value);
+        break;
+    case Target::kPlace: edit(v, t.param, choice(now) == t.value ? kPlaceOff : t.value); break;
+    case Target::kAct: plugin_.press(static_cast<ReEncode::Action>(t.value)); break;
+    case Target::kTab:
+        keys_ = keys_ || t.value == kTty;
+        turnTo(t.value);
+        plugin_.suggestPage(static_cast<uint32_t>(page())); // also for the open one: the host may show another
+        break;
+    case Target::kOpen:
+        if (over_ == kNothing && t.value == kFiles)
+        {
+            files_ = bankNames();
+            file_ = 0;
+            note_.clear();
+        }
+        // The list of cores is on CODE, wherever its key was pressed.
+        turnTo(t.value == kCoreList ? static_cast<int>(kCode) : tab_, over_ == t.value ? kNothing : t.value);
+        break;
+    case Target::kCore:
+        plugin_.takeCore(t.value);
+        turnTo(kCode);
+        break;
+    case Target::kShowBank: bank_ = t.value; plugin_.screenChanged(); break;
+    case Target::kFile:
+        if (const char* wrong = plugin_.takeBank(files_[static_cast<size_t>(t.value)]))
+        {
+            note_ = wrong;
+            ++notes_;
+            plugin_.screenChanged();
+        }
+        else
+            turnTo(kBank);
+        break;
+    case Target::kPaper:
+        if (file_ + t.value >= 0 && file_ + t.value < static_cast<int>(files_.size()))
+            file_ += t.value;
+        note_.clear();
+        ++notes_;
+        plugin_.screenChanged();
+        break;
+    case Target::kFormula:
+    {
+        char text[kFormulaSize], line[kFormulaSize + 2];
+        valuesToText(v + pText, text);
+        std::snprintf(line, sizeof line, "= %s", text);
+        console_.start(line);
+        keys_ = true;
+        turnTo(kTty);
+        break;
+    }
+    case Target::kKey:
+        switch (t.value)
+        {
+        case 1: console_.type(' '); break;
+        case 2: console_.erase(); break;
+        case 3: console_.before(); break;
+        case 4:
+            console_.enter();
+            if (console_.answered() > 2) // there is more to read than fits above the keys
+            {
+                keys_ = false;
+                valid_ = false;
+            }
+            break;
+        default: console_.type(static_cast<char>(t.value)); break;
+        }
+        plugin_.screenChanged();
+        break;
+    case Target::kKeys:
+        keys_ = ! keys_;
+        turnTo(kTty);
+        break;
+    default: break;
+    }
+}
+
+void ReEncodeScreen::slide(const Target& t, int x, int phase)
+{
+    using G = PluginBase::Gesture;
+    const G g = phase == SIXTEEN_TOUCH_DOWN ? G::Begin : phase == SIXTEEN_TOUCH_UP ? G::End : G::None;
+    const ParamInfo& d = kParamTable[t.param];
+    const double range = d.max - d.min;
+    double to;
+    if (t.kind == Target::kSlide)
+        to = d.min + range * std::clamp(static_cast<double>(x - t.area.x) / std::max(1, t.area.w - 1), 0.0, 1.0);
+    else
+    {
+        // A little more than the width of a stage is half the range. A byte goes half as fast.
+        const double each = range * (d.flags & CLAP_PARAM_IS_STEPPED ? 0.25 : 0.5) / t.area.w;
+        to = std::clamp(startValue_ + (x - startX_) * each, d.min, d.max);
+    }
+    if (d.min < 0.0 && std::fabs(to) < 0.02)
+        to = 0.0; // the middle is easy to find
+    double v[kValues];
+    plugin_.shown(v);
+    plugin_.edit(v, static_cast<uint32_t>(t.param), to, g);
+}
+
+void ReEncodeScreen::endDrag()
+{
+    // Also when the page closes under the finger: no UP comes after that.
+    if (dragging_)
+        plugin_.endScreenGesture(static_cast<uint32_t>(target_.param));
+    dragging_ = down_ = false;
+    target_ = {};
+}
+
+bool ReEncodeScreen::touch(int32_t phase, int32_t x, int32_t y)
+{
+    using T = Target;
+    if (phase == SIXTEEN_TOUCH_DOWN)
+    {
+        endDrag();
+        target_ = hit(x, y);
+        if (target_.kind == T::kNone)
+            return false;
+        if (target_.kind != T::kKnob && target_.kind != T::kSlide)
+        {
+            // Where the finger comes down counts, and when: PROTECT and RESET are played.
+            const Target t = target_;
+            target_ = {};
+            act(t);
+            return true;
+        }
+        down_ = true;
+        startX_ = x;
+        double v[kValues];
+        plugin_.shown(v);
+        startValue_ = v[target_.param];
+        if (target_.kind == T::kSlide)
+        {
+            dragging_ = true;
+            slide(target_, x, phase);
+        }
+        return true;
+    }
+    if (! down_)
+        return false;
+    // A finger that only rests drifts by a few pixels, and sometimes by twenty.
+    if (! dragging_ && std::abs(x - startX_) > 24)
+    {
+        dragging_ = true;
+        startX_ = x;
+        slide(target_, x, SIXTEEN_TOUCH_DOWN);
+    }
+    if (dragging_)
+        slide(target_, x, phase);
+    if (phase == SIXTEEN_TOUCH_UP)
+    {
+        dragging_ = down_ = false;
+        target_ = {};
+    }
+    return true;
+}
+
+// The big knob goes through the programs.
+bool ReEncodeScreen::selectorTurn(int32_t delta)
+{
+    double v[kValues];
+    plugin_.shown(v);
+    const double next = std::clamp(v[pProgram] + (delta > 0 ? 1.0 : delta < 0 ? -1.0 : 0.0), 0.0, kPrograms - 1.0);
+    const bool turned = next != v[pProgram];
+    edit(v, pProgram, next);
+    return turned;
+}
+
+bool ReEncodeScreen::selectorPush()
+{
+    act({Target::kNext, pReset, 0, {}});
+    return true;
+}
+
+// ---- The two versions of the extension --------------------------------------------------------------------------
+
+namespace
+{
+ReEncodeScreen& screenOf(const void* plugin) { return static_cast<ReEncode*>(PluginBase::from(plugin))->screen(); }
+
+bool preferredSize(const void*, uint16_t* w, uint16_t* h)
+{
+    *w = SIXTEEN_SCREEN_DEFAULT_WIDTH;
+    *h = SIXTEEN_SCREEN_DEFAULT_HEIGHT;
+    return true;
+}
+void open2(const void* p, uint16_t w, uint16_t h) { screenOf(p).open(w, h); }
+void close2(const void* p) { screenOf(p).close(); }
+uint32_t render2(const void* p, const sixteen_screen_surface_t* s, bool full, sixteen_screen_rect_t* dirty, uint32_t most)
+{
+    if (! p || ! s || ! s->pixels || (most != 0 && ! dirty))
+        return 0;
+    Canvas c(s->pixels, s->width, s->height, s->stride);
+    return screenOf(p).paint(c, full, dirty, most);
+}
+bool touch2(const void* p, int32_t phase, int32_t x, int32_t y) { return screenOf(p).touch(phase, x, y); }
+bool turn2(const void* p, int32_t delta) { return screenOf(p).selectorTurn(delta); }
+bool push2(const void* p) { return screenOf(p).selectorPush(); }
+
+void open1(const void* p) { screenOf(p).open(SIXTEEN_SCREEN_V1_WIDTH, SIXTEEN_SCREEN_V1_HEIGHT); }
+bool render1(const void* p, const sixteen_screen_surface_v1_t* s, bool full)
+{
+    if (! p || ! s || ! s->pixels)
+        return false;
+    Canvas c(s->pixels, s->width, s->height, s->stride);
+    sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
+    return screenOf(p).paint(c, full, dirty, SIXTEEN_SCREEN_MAX_DIRTY) > 0;
+}
+// The encoders follow the open tab.
+bool knobs1(const void* p, uint32_t ids[SIXTEEN_SCREEN_V1_KNOB_COUNT], char tab[SIXTEEN_SCREEN_V1_TAB_NAME_SIZE])
+{
+    const RemotePage& page = kPageTable[screenOf(p).page()];
+    std::copy_n(page.params, SIXTEEN_SCREEN_V1_KNOB_COUNT, ids);
+    std::snprintf(tab, SIXTEEN_SCREEN_V1_TAB_NAME_SIZE, "%s", page.name);
+    return true;
+}
+} // namespace
+
+const sixteen_plugin_screen_t ReEncodeScreen::kVersion2 = {
+    sizeof(sixteen_plugin_screen_t), SIXTEEN_SCREEN_VERSION, preferredSize, open2, close2, render2, touch2, turn2, push2};
+const sixteen_plugin_screen_v1_t ReEncodeScreen::kVersion1 = {open1, close2, render1, touch2, turn2, push2, knobs1};
+
+} // namespace reencode

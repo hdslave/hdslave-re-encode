@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: MIT
+//
+// The engine: a memory of 65,536 stereo frames of 12 bits, a clock that steps through it, and a core that turns two
+// instructions into what the converter plays at each tick. The first core, CPU, moves the places the memory is read from;
+// the others are in cores.cpp. Around it are the analog parts of analog.h.
+//
+//   input gain > (+ feedback) > [filter IN] > limiter > soft clip > 12 bits > memory and core > hold
+//     > [filter OUT] > output gain > soft clip > mix with the input
+//                    > [filter FB] > feedback amount, L/R flip, inversion > back to the sum
+//
+// The analog parts take one stereo frame at a time and run the soft clippers at twice the sample rate. The clock runs free
+// of both, at 0 to 352.8 kHz: each tick takes the input where it is at that moment and sets the output from then on. No
+// filter keeps the treble out of a slow clock, on purpose.
+//
+// Everything that is worked out less often than once a frame happens every 16 frames from the last reset, whatever blocks
+// the host uses, so the output does not depend on them.
+#pragma once
+
+#include "analog.h"
+#include "formula.h"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+
+namespace reencode
+{
+
+// What the thirty-two bits of the instructions work on.
+enum CoreKind
+{
+    kCpu, // the place that is read
+    kBit, // the twelve bits of the sound itself
+    kSeq, // each digit is what one eighth of the cycle does
+    kTap, // each bit is an echo
+    kRng, // two oscillators that the sound is multiplied with
+    kPit, // two grains that change the pitch
+    kVox, // each digit is the shape of a mouth
+    kUsr, // a formula
+    kCores
+};
+// The operators of the first core. The others have as many, with names and meanings of their own (words.h).
+enum OperatorOne
+{
+    kNop1,
+    kAnd,
+    kMul,
+    kOsc,
+    kRnd,
+    kOperatorsOne
+};
+enum OperatorTwo
+{
+    kNop2,
+    kOr,
+    kXor,
+    kMsk,
+    kSub,
+    kOperatorsTwo
+};
+enum Sync
+{
+    kSyncOff,
+    kSyncDotted,
+    kSyncTriplet,
+    kSyncStraight,
+    kSyncs
+};
+enum Place
+{
+    kPlaceOff,
+    kPlaceIn,
+    kPlaceFeedback,
+    kPlaceOut,
+    kPlaces
+};
+
+constexpr int kFrames = 65536; // of the memory
+constexpr int kBinFrames = 512, kBins = kFrames / kBinFrames;
+constexpr int kChunk = 16;
+constexpr float kFullScale = 2047.0f;
+constexpr float kSilent = 1.0e-6f; // -120 dB: an input below it does not keep the engine awake, nor wake it
+constexpr double kFastestClock = 352800.0;
+constexpr int kCycles = 7;
+extern const float kCycleBeats[kCycles]; // 8/1 .. 1/8, in quarter notes
+
+struct Controls
+{
+    int core = kCpu;
+    int one = kNop1, two = kNop2;
+    int high1 = 0, low1 = 0, high2 = 0, low2 = 0; // 0 .. 255
+    float freq = 0.5f; // the knob, 0 .. 1
+    int sync = kSyncOff, cycle = 3;
+    bool reverse = false, protect = false;
+    float input = 0.0f, output = 0.0f; // the knobs, -1 .. 1
+    bool limiter = false;
+    float filter = 0.0f; // the knob: below 0 low-pass, above high-pass
+    int place = kPlaceOut;
+    float feedback = 0.0f; // 1 = 100 %
+    bool flip = false, invert = false;
+    float mix = 1.0f;
+};
+
+// The laws of the knobs, which the panel and the parameter texts share.
+double clockHertz(double knob);              // 0 .. 1: up to the middle straight to 44.1 kHz, then three octaves
+double clockKnob(double hertz);
+double levelDecibels(double knob);           // -1 .. 1: 54 dB times the square
+double levelKnob(double decibels);
+double filterHertz(double knob);             // the sign of the knob says which kind
+constexpr float kFilterDead = 0.004f;        // nearer to the middle than this is off
+uint32_t delayTicks(int eightBits);          // the exponential scale of SUB, MSK, OSC and RND, 0 .. 65535
+uint32_t rateTicks(int sevenBits);           // the same for rates, 0 .. 32768
+uint32_t ringRate(int high);                 // of the RNG core: 2^32 to a turn. Four turns in a cycle, and a semitone more for each step
+double syncedBeats(int sync, int cycle);     // the length of the memory in quarter notes
+
+// How late the output is behind the input, in frames, beside what the half-band filters do and with a clock too fast to
+// add to it. Measured.
+constexpr float kWetDelay = 0.55f;
+
+// The memory: left in the lower half of each word, right in the upper. One frame more than it has places: the first again
+// behind the last, for reading between two.
+//
+// The main thread makes and deletes it, and may read it at any time. The audio thread writes to the one it plays.
+struct Memory
+{
+    uint32_t frames[kFrames + 1];
+    uint16_t loud[kBins];             // the largest sample in each stretch
+    std::atomic<bool> stale[kBins]{}; // stretches that RESET emptied and nobody has cleared yet
+    std::atomic<uint32_t> edition{0}; // odd while the audio thread may write to it, and never the same again
+    const uint32_t number = ++made;   // no two have the same
+    // For the history of the main thread: which step a memory that comes back belongs to, and whether it was ever played.
+    uint32_t ticket = 0;
+    bool played = true;
+    Memory* next = nullptr;
+    void measure();                   // sets the frame behind the last one, and loud
+    // [main] Copies the kFrames frames. False where the audio thread may have written meanwhile: the copy is then a mix of
+    // older and newer sound.
+    bool read(uint32_t* to) const;
+
+  private:
+    static std::atomic<uint32_t> made;
+};
+
+class Engine
+{
+  public:
+    // What the panel shows. Written by the audio thread, read by any.
+    struct View
+    {
+        std::atomic<uint32_t> write{0};                                 // the last place written, 0 .. 65535
+        std::atomic<uint32_t> readLeft{0}, readRight{0};                // the last ones read, in sixteenths of a place
+        std::atomic<uint16_t> lamps[2]{};                               // sixteen for each instruction
+        std::atomic<uint32_t> bounced{0};                               // places of the memory still to record, 0: none
+        std::atomic<uint8_t> bins[kBins]{}; // how loud each stretch of the memory is
+        std::atomic<float> input{0}, output{0}, gain{1}; // peaks before the clippers since the last look, limiter
+        std::atomic<float> clock{0};
+        std::atomic<bool> heard{false}, following{false};
+        std::atomic<uint32_t> chunks{0}; // of 16 frames so far
+    };
+
+    Controls controls;
+    bool init(double sampleRate); // [main] false: no memory left
+    void reset();                 // [audio] as after init
+    void update();                // [audio] after a change of the controls
+    void restart(bool empty);     // [audio] RESET: back to the start, and the memory emptied unless it is protected
+    void transpose(double semitones);
+    const char* formula(const char* text) { groupOf_ = ~0u; return formula_.compile(text); } // [audio] of the USR core
+    void song(double beat, double perFrame, bool playing); // where the next frame is in the song, in quarter notes
+    void showClock(); // [audio] in view(), as it will be: for controls that change while nothing plays
+    // Any number of frames. Input and output may be the same buffers.
+    void process(const float* inL, const float* inR, float* outL, float* outR, int n);
+    bool resting() const { return rested_ >= 12; } // silent until there is a sound at the input again
+    bool atChunk() const { return left_ == 0; }
+    int untilChunk() const { return left_ ? left_ : kChunk; }
+    uint32_t tail() const { return tail_.load(std::memory_order_relaxed); } // in frames, INT32_MAX without an end [any]
+    View& view() { return view_; }
+    const View& view() const { return view_; }
+
+    // [audio], or [main] while nothing runs. Puts a memory, measured, in place of the one there is, and returns that for the
+    // main thread to delete. The controls and update() have to follow before the next process().
+    Memory* exchange(Memory* fresh);
+    // [audio] Records what the converter plays into this memory, one cycle of it. bounced() says when that is done; then
+    // bouncedInto() goes to exchange(). Null, or any other memory, ends one that is under way.
+    void bounce(Memory* into);
+    bool bouncing() const { return shadow_ != nullptr; }
+    bool bounced() const { return shadow_ && shadowLeft_ == 0; }
+    Memory* bouncedInto();
+    // [audio] What the main thread is to keep or to delete, and [main] all of that, as a list.
+    void giveBack(Memory* m, uint32_t ticket, bool played);
+    Memory* returned() { return returned_.exchange(nullptr, std::memory_order_acquire); }
+    const Memory* memory() const { return shared_.load(std::memory_order_acquire); } // [any] null before init()
+    Engine() = default;
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+    ~Engine();
+
+  private:
+    using Ticks = void (*)(Engine&, const float*, const float*, float*);
+    template <class Core> static void run(Engine& e, const float* from, const float* to, float* out); // tick.h
+    template <int one, int two> struct Cpu;
+    template <int one> static Ticks pick(int two);
+    struct Cores;    // the others (cores.cpp)
+    void setCore();  // after a change of the controls
+    void startCore(); // from the beginning
+    void anchorCore(uint64_t ticks);
+    void newGrain(int which, uint32_t k);
+    void newStep(uint32_t step);
+    void newGroup(uint32_t at);
+    void voice(float* f);
+    void mouth();
+    void record(uint32_t at, const float* now);
+    void restartBounce();
+    void chunk();
+    void clock();
+    double fastest() const { return kFastestClock * (0.5 / static_cast<double>(rate2_)); }
+    double synced(double& beats) const;
+    double freely(float knob) const;
+    void estimateTail();
+    void frames(const float* inL, const float* inR, float* outL, float* outR, int n);
+    void enterBin(uint32_t bin, uint32_t at);
+    void leaveBin();
+    void clearBin(uint32_t bin);
+    void newRandom(uint32_t k);
+    void adopt();
+    void willWrite();
+    void wroteLast();
+    void anchor(int32_t cycles);
+
+    Memory* memory_ = nullptr;
+    std::atomic<const Memory*> shared_{nullptr}; // the same, for the main thread
+    int staleCount_ = 0, sweep_ = 0;
+    int loudCount_ = 0;
+    uint32_t bin_ = kBins;
+    uint32_t binFrom_ = 0, last_ = 0; // where the clock entered it, and the last tick
+    alignas(16) int32_t peak_[4] = {};
+
+    // The clock: 16 bits of place and 48 below it.
+    uint64_t phase_ = 0, step_ = 0;
+    float perTick_ = 0.0f; // half frames
+    double speed_ = -1.0;  // ticks in half a frame that step_ stands for
+    uint64_t lfo_ = 0;     // OSC and RND: 2^20 to a swing or to a new random place
+    uint32_t cycle_ = 0;   // how often the clock went round
+    uint32_t random_ = 0;
+    bool randomSet_ = false;
+    int32_t from_[2] = {}, way_[2] = {};
+    double ratio_ = 1.0;
+    double beat_ = 0.0, perFrame_ = 2.0 / 44100.0; // 120 to the minute until the host says
+    bool playing_ = false, following_ = false, reversed_ = false;
+
+    // The instructions, ready to use
+    Ticks ticks_ = nullptr;
+    uint32_t mask1_ = 0, rate_ = 0, depth_ = 0, multiply_ = 0;
+    uint32_t mask2_ = 0, back_[2] = {}, steps_ = 0;
+    bool negative_ = false, wide_ = false, half_ = false, writing_ = true;
+
+    // The other cores. Turns: 32 bits for how often and 32 for how far, of an oscillator or of a grain.
+    int coreOf_ = kCpu;
+    uint32_t words_[2] = {};
+    uint64_t turns_[2] = {}, turnRate_[2] = {};
+    uint32_t away_[2] = {};             // BIT: how far behind the clock each side is read
+    uint32_t stepOf_ = ~0u, bitMask_ = 0;
+    int doing_ = 0;                     // SEQ: what this eighth does
+    int tapCount_[2] = {};
+    uint32_t taps_[2][16] = {};
+    float tapGain_[2] = {}, loopScale_ = 1.0f;
+    float depthOf_[2] = {}, sampled_[2] = {}; // RNG
+    uint32_t sampledOf_ = ~0u;
+    uint32_t grainOf_[2] = {~0u, ~0u};  // PIT
+    float grainFrom_[2][2] = {}, grainWay_[2][2] = {}, grainLong_ = 2048.0f, tune_[2] = {};
+    float grainBack_[2] = {}, grainSpread_ = 0.0f;
+    Formula formula_;                   // USR
+    uint32_t groupOf_ = ~0u;
+    uint32_t group_[Formula::kLanes] = {};
+    alignas(16) float source_[2] = {};
+    bool speaks_ = false, follows_ = false; // VOX, and what else needs to know how loud it is
+    float level_[2] = {}, attack_ = 0.0f, release_ = 0.0f;
+    float formant_[3] = {}, narrow_[3] = {}, loud_[3] = {}; // how the mouth stands now
+    alignas(16) float speak_[4][8] = {}, spoken_[2][8] = {}; // the same, ready for both sides, and what still rings
+    uint32_t buzz_ = 0, buzzStep_ = 0, hiss_ = 1;
+    uint64_t spokenAt_ = 0;
+
+    // A bounce under way
+    Memory* shadow_ = nullptr;
+    int shadowLeft_ = 0;
+    uint32_t shadowBin_ = kBins, shadowMost_ = 0;
+    std::atomic<Memory*> returned_{nullptr};
+
+    // The analog side
+    float rate2_ = 44100.0f, glide_ = 1.0f;
+    HalfBand up1_, down1_, up2_, down2_;
+    SoftClip clip1_, clip2_;
+    Lift lift1_, lift2_;
+    Trim trim_;
+    Limiter limiter_;
+    Filter filter_;
+    float back2_[2] = {}, dc_[2] = {}, dcStep_ = 0.0f;
+    alignas(16) float analog_[4] = {}, held_[2] = {};
+    alignas(16) float meterIn_[4] = {}, meterOut_[4] = {};
+
+    // What glides, with its way in each frame of this chunk
+    struct Glide
+    {
+        float at = 0.0f, step = 0.0f;
+        void aim(float target, float share, bool now)
+        {
+            if (now)
+                at = target;
+            step = (target - at) * share * (1.0f / kChunk);
+            if (absOf(target - at) < 1.0e-6f)
+            {
+                at = target;
+                step = 0.0f;
+            }
+        }
+    };
+    Glide in_, out_, feed_, mix_, late_;
+    float knobFreq_ = 0.5f, knobFilter_ = 0.0f, setFilter_ = 9.0f;
+    int setPlace_ = kPlaceOff;
+    bool jump_ = true;
+
+    // The dry sound waits for the other one.
+    static constexpr int kDry = 128;
+    alignas(16) float dry_[2 * kDry] = {};
+    uint32_t dryAt_ = 0;
+    float delayed_[2] = {};
+    SameTurn turn_;
+
+    int left_ = 0;
+    float loudest_ = 0.0f, loudIn_ = 0.0f; // of the output and the input in this chunk
+    bool hush_ = false;                    // the input was silent in the last one
+    int rested_ = 0;
+    float rounds_ = 1.0f, roundsOf_ = 0.0f; // through the memory until 70 dB are gone, with this feedback
+    std::atomic<uint32_t> tail_{0};
+    View view_;
+};
+
+} // namespace reencode

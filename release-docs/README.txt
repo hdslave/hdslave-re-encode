@@ -1,0 +1,92 @@
+hdslave re:encode 0.1.0
+=======================
+
+A programmable memory effect: it writes the sound into a coarse 12-bit
+memory and reads it back in the wrong order. Two instructions of
+sixteen bits decide how. Echoes, stutters, reverse, half speed,
+chorus, scratching, crushed bits, talking loops and digital ruin.
+
+Installing
+  Unzip this file on your computer. On the USB stick you start your
+  host app from, open the Plugins folder (make it at the root of the
+  stick if there is none) and drag these two into it:
+
+    re-encode.clap
+    re-encode   (a folder: this file is in its docs folder)
+
+  If the computer asks, replace the older copies of these two. Eject
+  the stick before you pull it out.
+
+  To remove re:encode, delete re-encode.clap and the re-encode folder.
+
+First steps
+  Put re:encode in a track's effect slot and play a loop. Turn the
+  selector to go through the thirty programs: A is echoes, B plays
+  with the beat, C is ruin and the other cores. On CODE, tap bits,
+  or tap CORE to choose what the instructions work on. On CLOCK, tap
+  FREE and drag on the ruler.
+
+The cores
+  cpu  the address that is read: the classic one
+  bit  the 12 bits of each sample
+  seq  eight steps: mute, backwards, half, double, rolls, other steps
+  tap  32 echoes, a bit each
+  rng  ring modulation, FM and tremolo
+  pit  pitch, with two grains
+  vox  vowels, spoken by the sound, a buzz or a whisper
+  usr  a formula that you write
+
+The first instruction of cpu
+  AND  Clears bits: parts repeat. 8000 plays the first half twice.
+  MUL  Speed and pitch. 0080 half, 0200 double, 8100 backwards.
+  OSC  Swings: vibrato, chorus, scratch. High is rate, low is depth.
+  RND  Wanders at random. High is rate, low is depth.
+
+The second
+  OR   Sets bits: later parts repeat.
+  XOR  Flips bits: swaps parts, or plays them backwards (1FFF).
+  MSK  Uses the first one only in some eighths of the memory.
+  SUB  An echo: high is the left delay, low the right one.
+
+  Delays: 10 (hex) more is twice as long. With the memory as long as
+  a bar, F0 is 1/2, E8 3/8, E0 1/4, D8 3/16, D0 1/8 and C0 1/16.
+
+The console
+  TTY has a line to type on. HELP lists the commands, MAN and a core
+  or an operator explains it. Try:
+
+    and 2000            eighths twice
+    core tap            another core
+    = t*(t>>9&a)        a formula
+    mix 40              any control
+    show                the whole program
+
+Other controls
+  FREQ      The clock. Slow ones sound dark and gritty.
+  SYNC, CYCLE  Fit the memory to the song.
+  PROTECT   Stops writing: what is in the memory repeats.
+  RESET     Back to the start. The selector's push does the same.
+  BOUNCE    Records one cycle of the result into the memory, to cut it
+            up again. UNDO goes back.
+  INPUT, OUTPUT  Each drives a soft clipper.
+  FILTER    Low-pass to the left, high-pass to the right.
+  FEEDBACK  Up to 110 %. Watch your ears.
+
+Playing it with notes
+  KEYS, on the CLOCK page: BITS flips bits, FREQ plays the clock like
+  a keyboard, PROGRAM takes a program and RESTART goes back to the
+  start of the memory. Note 60 is the root.
+
+Bank files
+  .p8bank files in the folder Presets/re-encode at the root of the
+  stick appear under FILES on the BANK page. They bring thirty programs
+  at once. Banks that need their own firmware are refused.
+
+Good to know
+  All thirty programs are saved with the project, and the memory too
+  while it is protected.
+
+Status
+  Tested on a desktop computer. Not yet run on an SP-16.
+
+Licences are in LICENSES.txt.

@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: MIT
+//
+// Scenes for tools/cost.sh: without an argument their names, with one that scene, 64 frames at a time between two markers.
+#include "dsp/engine.h"
+
+#include <cstdio>
+#include <cstring>
+#include <random>
+
+using namespace reencode;
+
+extern "C" __attribute__((used, noinline)) void bench_begin() { __asm__ volatile("" ::: "memory"); }
+extern "C" __attribute__((used, noinline)) void bench_end() { __asm__ volatile("" ::: "memory"); }
+
+namespace
+{
+struct Scene
+{
+    const char* name;
+    double clock;
+    int one, two;
+    void (*more)(Controls&);
+};
+void all(Controls& c)
+{
+    c.limiter = true;
+    c.filter = -0.3f;
+    c.feedback = 0.9f;
+    c.mix = 0.5f;
+    c.input = 0.4f;
+}
+template <int kCore, int kWord = 0> void allOf(Controls& c)
+{
+    all(c);
+    c.core = kCore;
+    if (kWord)
+    {
+        c.high1 = c.high2 = kWord >> 8;
+        c.low1 = c.low2 = kWord & 255;
+    }
+}
+const Scene kScenes[] = {
+    {"plain-44k", 44100.0, kNop1, kNop2, nullptr},
+    {"plain-353k", 352800.0, kNop1, kNop2, nullptr},
+    {"sub-44k", 44100.0, kNop1, kSub, nullptr},
+    {"sub-176k", 176400.0, kNop1, kSub, nullptr},
+    {"osc-sub-353k", 352800.0, kOsc, kSub, nullptr},
+    {"rnd-sub-353k", 352800.0, kRnd, kSub, nullptr},
+    {"rnd-msk-353k", 352800.0, kRnd, kMsk, nullptr},
+    {"mul-xor-353k", 352800.0, kMul, kXor, nullptr},
+    {"everything", 352800.0, kOsc, kSub, all},
+    {"everything-44k", 44100.0, kOsc, kSub, all},
+    {"bit", 352800.0, 3, 3, allOf<kBit, 0x4567>},
+    {"seq", 352800.0, 4, 4, allOf<kSeq, 0x5724>},
+    {"tap", 352800.0, 3, 3, allOf<kTap, 0xffff>},
+    {"tap-room", 352800.0, 4, 4, allOf<kTap, 0xffff>},
+    {"rng", 352800.0, 1, 1, allOf<kRng>},
+    {"rng-noise", 352800.0, 4, 2, allOf<kRng>},
+    {"pit", 352800.0, 2, 1, allOf<kPit, 0x0cf4>},
+    {"pit-duo", 352800.0, 3, 3, allOf<kPit, 0x0cf4>},
+    {"vox", 352800.0, 1, 2, allOf<kVox, 0x1839>},
+    {"vox-choir", 352800.0, 3, 4, allOf<kVox, 0x1839>},
+    {"usr", 352800.0, 4, 4, allOf<kUsr>},
+    {"song-353k", 0.0, kMul, kMsk,
+     [](Controls& c) {
+         c.sync = kSyncStraight;
+         c.cycle = 6;
+     }},
+};
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc < 2)
+    {
+        for (const Scene& s : kScenes)
+            std::printf("%s ", s.name);
+        std::printf("\n");
+        return 0;
+    }
+#if defined(__arm__)
+    unsigned mode; // as DriftOS's audio thread: tiny numbers are nought
+    __asm__ volatile("vmrs %0, fpscr\n\torr %0, %0, #0x1000000\n\tvmsr fpscr, %0" : "=r"(mode));
+#endif
+    for (const Scene& s : kScenes)
+    {
+        if (std::strcmp(s.name, argv[1]) != 0)
+            continue;
+        static Engine e;
+        e.init(44100.0);
+        Controls& c = e.controls;
+        c.one = s.one;
+        c.two = s.two;
+        c.high1 = 0x90;
+        c.low1 = 0xa0;
+        c.high2 = 0xb4;
+        c.low2 = 0xa8;
+        c.freq = static_cast<float>(clockKnob(s.clock));
+        if (s.more)
+            s.more(c);
+        e.formula("t*(t>>9&a|t>>11&b)^n*(t>>5%7)+(n<<2)-(a*b>>3)"); // 47 characters at most
+        e.reset();
+        std::mt19937 rng(1);
+        float in[2][64], out[2][64];
+        const double perFrame = 130.0 / 60.0 / 44100.0;
+        for (int b = 0; b < 700; ++b)
+        {
+            for (int i = 0; i < 64; ++i)
+                for (int ch = 0; ch < 2; ++ch)
+                    in[ch][i] = (static_cast<float>(rng() >> 8) / 8388608.0f - 1.0f) * 0.5f;
+            if (b >= 100)
+                bench_begin();
+            e.song(b * 64 * perFrame, perFrame, true);
+            e.process(in[0], in[1], out[0], out[1], 64);
+            if (b >= 100)
+                bench_end();
+        }
+        std::printf("%.6f\n", static_cast<double>(out[0][63]));
+        return 0;
+    }
+    return 2;
+}

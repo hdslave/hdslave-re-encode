@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: MIT
+//
+// One tick of the clock, for every core: the input goes into the memory, the core says what the converter holds from then
+// on. Only engine.cpp and cores.cpp use this.
+#pragma once
+
+#include "engine.h"
+
+namespace reencode
+{
+
+// The frames of the memory are read by the main thread while they may change. Each is one aligned word, which the processor
+// writes in one go either way; the thread checker has to be told.
+#if defined(__SANITIZE_THREAD__)
+#define REENCODE_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define REENCODE_TSAN 1
+#endif
+#endif
+#ifndef REENCODE_TSAN
+#define REENCODE_TSAN 0
+#endif
+
+namespace
+{
+REENCODE_INLINE void putWord(uint32_t* at, uint32_t frame) { __atomic_store_n(at, frame, __ATOMIC_RELAXED); }
+
+#if REENCODE_NEON
+struct Peak
+{
+    int32x2_t v;
+};
+REENCODE_INLINE Peak peakOf(const int32_t* p) { return {vld1_s32(p)}; }
+REENCODE_INLINE void keep(int32_t* p, Peak a) { vst1_s32(p, a.v); }
+// Rounds to 12 bits and writes the frame.
+REENCODE_INLINE void put(uint32_t* at, Pair x, Peak& peak)
+{
+    const int32x2_t whole = vsub_s32(vcvt_s32_f32(vadd_f32(vmul_n_f32(x, kFullScale), vdup_n_f32(2048.5f))), vdup_n_s32(2048));
+    peak.v = vmax_s32(peak.v, vabs_s32(whole));
+    const int16x4_t narrow = vmovn_s32(vcombine_s32(whole, whole));
+#if REENCODE_TSAN
+    putWord(at, vget_lane_u32(vreinterpret_u32_s16(narrow), 0));
+#else
+    vst1_lane_u32(at, vreinterpret_u32_s16(narrow), 0);
+#endif
+}
+// Left from one place and right from another, each between two frames in 16 steps, rounded to 12 bits again.
+alignas(8) constexpr int16_t kLeftShare[16][4] = {
+#define REENCODE_SHARE(f) {16 - f, 0, f, 0}
+    REENCODE_SHARE(0), REENCODE_SHARE(1), REENCODE_SHARE(2),  REENCODE_SHARE(3),  REENCODE_SHARE(4),  REENCODE_SHARE(5),
+    REENCODE_SHARE(6), REENCODE_SHARE(7), REENCODE_SHARE(8),  REENCODE_SHARE(9),  REENCODE_SHARE(10), REENCODE_SHARE(11),
+    REENCODE_SHARE(12), REENCODE_SHARE(13), REENCODE_SHARE(14), REENCODE_SHARE(15)
+#undef REENCODE_SHARE
+};
+alignas(8) constexpr int16_t kRightShare[16][4] = {
+#define REENCODE_SHARE(f) {0, 16 - f, 0, f}
+    REENCODE_SHARE(0), REENCODE_SHARE(1), REENCODE_SHARE(2),  REENCODE_SHARE(3),  REENCODE_SHARE(4),  REENCODE_SHARE(5),
+    REENCODE_SHARE(6), REENCODE_SHARE(7), REENCODE_SHARE(8),  REENCODE_SHARE(9),  REENCODE_SHARE(10), REENCODE_SHARE(11),
+    REENCODE_SHARE(12), REENCODE_SHARE(13), REENCODE_SHARE(14), REENCODE_SHARE(15)
+#undef REENCODE_SHARE
+};
+REENCODE_INLINE Pair get(const uint32_t* m, uint32_t left, uint32_t right)
+{
+    const int16x4_t l = vreinterpret_s16_u32(vld1_u32(m + (left >> 4))), r = vreinterpret_s16_u32(vld1_u32(m + (right >> 4)));
+    const int32x4_t sum = vmlal_s16(vmull_s16(l, vld1_s16(kLeftShare[left & 15])), r, vld1_s16(kRightShare[right & 15]));
+    return vmul_n_f32(vcvt_f32_s32(vrshr_n_s32(vadd_s32(vget_low_s32(sum), vget_high_s32(sum)), 4)), 1.0f / kFullScale);
+}
+#else
+struct Peak
+{
+    int32_t l, r;
+};
+REENCODE_INLINE Peak peakOf(const int32_t* p) { return {p[0], p[1]}; }
+REENCODE_INLINE void keep(int32_t* p, Peak a)
+{
+    p[0] = a.l;
+    p[1] = a.r;
+}
+REENCODE_INLINE void put(uint32_t* at, Pair x, Peak& peak)
+{
+    const int32_t l = static_cast<int32_t>(x.l * kFullScale + 2048.5f) - 2048, r = static_cast<int32_t>(x.r * kFullScale + 2048.5f) - 2048;
+    const int32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
+    peak = {al > peak.l ? al : peak.l, ar > peak.r ? ar : peak.r};
+    putWord(at, (static_cast<uint32_t>(l) & 0xffff) | (static_cast<uint32_t>(r) << 16));
+}
+REENCODE_INLINE int32_t half(uint32_t frame, int side) { return static_cast<int16_t>(side ? frame >> 16 : frame & 0xffff); }
+REENCODE_INLINE float between(const uint32_t* m, uint32_t at, int side)
+{
+    const uint32_t* p = m + (at >> 4);
+    const auto f = static_cast<int32_t>(at & 15);
+    return static_cast<float>((half(p[0], side) * (16 - f) + half(p[1], side) * f + 8) >> 4) * (1.0f / kFullScale);
+}
+REENCODE_INLINE Pair get(const uint32_t* m, uint32_t left, uint32_t right) { return {between(m, left, 0), between(m, right, 1)}; }
+#endif
+
+constexpr uint32_t kPlaces20 = 0xfffff; // 16 bits of place and 4 between
+
+// What the converter can play: 12 bits. For what a core has worked out; what comes out of the memory is that already.
+#if REENCODE_NEON
+REENCODE_INLINE Pair twelve(Pair x)
+{
+    const int32x2_t whole = vsub_s32(vcvt_s32_f32(vadd_f32(vmul_n_f32(x, kFullScale), vdup_n_f32(16384.5f))), vdup_n_s32(16384));
+    return vmul_n_f32(vcvt_f32_s32(whole), 1.0f / kFullScale);
+}
+REENCODE_INLINE Pair pairOf(float l, float r)
+{
+    const float p[2] = {l, r};
+    return vld1_f32(p);
+}
+#else
+REENCODE_INLINE Pair twelve(Pair x)
+{
+    const auto whole = [](float v) { return static_cast<float>(static_cast<int32_t>(v * kFullScale + 16384.5f) - 16384) * (1.0f / kFullScale); };
+    return {whole(x.l), whole(x.r)};
+}
+REENCODE_INLINE Pair pairOf(float l, float r) { return {l, r}; }
+#endif
+REENCODE_INLINE int32_t sideOf(uint32_t frame, int side) { return static_cast<int16_t>(side ? frame >> 16 : frame & 0xffff); }
+
+// The same random numbers from the same place, left in the lower half and right in the upper.
+REENCODE_INLINE uint32_t hash(uint32_t k)
+{
+    k = (k + 0x6d2b79f5u) * 0x9e3779b1u;
+    k ^= k >> 15;
+    k *= 0x85ebca77u;
+    k ^= k >> 13;
+    k *= 0xc2b2ae3du;
+    return k ^ (k >> 16);
+}
+} // namespace
+
+// Half a frame, in which the input goes straight from `from` to `to`. The output is what the converter holds, averaged over
+// the half frame: each tick moves it for the rest of that time.
+//
+// A Core is made for the half frame. now(at) is what the converter holds after the tick at that place, done(at) puts away
+// what it needs for the next half frame. One with kSparse is asked no more than once in each half frame.
+template <class Core> void Engine::run(Engine& e, const float* from, const float* to, float* out)
+{
+    const uint64_t before = e.phase_, after = before + e.step_;
+    e.phase_ = after;
+    uint32_t n = (static_cast<uint32_t>(after >> 48) - static_cast<uint32_t>(before >> 48)) & 0xffff;
+    Pair held = pairOf(e.held_);
+    if (n == 0)
+    {
+        keep(out, held);
+        return;
+    }
+    const Pair start = pairOf(from), way = minus(pairOf(to), start);
+    const float perTick = e.perTick_;
+    float t = static_cast<float>(~static_cast<uint32_t>(before >> 16)) * (perTick * (1.0f / 4294967296.0f));
+    uint32_t c = static_cast<uint32_t>(before >> 48);
+    const uint32_t turn = e.reversed_ ? 0xffff : 0;
+    uint32_t* const m = e.memory_->frames;
+    Core core(e, m, n);
+    Pair moved = times(start, 0.0f);
+    Peak peak = peakOf(e.peak_);
+    uint32_t at = e.last_;
+    do
+    {
+        c = (c + 1) & 0xffff;
+        if (c == 0)
+            ++e.cycle_;
+        t = t < 1.0f ? t : 1.0f;
+        const uint32_t last = at;
+        at = c ^ turn;
+        auto write = [&] {
+            const uint32_t bin = at / kBinFrames;
+            if (bin != e.bin_)
+            {
+                keep(e.peak_, peak);
+                e.last_ = last;
+                e.enterBin(bin, at);
+                peak = peakOf(e.peak_);
+            }
+            put(m + at, plus(start, times(way, t)), peak);
+            if (at == 0)
+                putWord(m + kFrames, m[0]);
+        };
+        // Forwards, a frame can be read as soon as it is written. Backwards, the place of the clock holds the oldest one.
+        if (e.writing_ && turn == 0)
+            write();
+        const Pair now = ! Core::kSparse || n == 1 ? core.now(at) : held;
+        moved = plus(moved, times(minus(now, held), t));
+        held = now;
+        if (__builtin_expect(e.shadow_ != nullptr, 0) && ! e.speaks_)
+        {
+            alignas(16) float both[2];
+            keep(both, now);
+            e.record(at, both);
+        }
+        if (e.writing_ && turn != 0)
+            write();
+        t += perTick;
+    } while (--n);
+    keep(e.peak_, peak);
+    e.last_ = at;
+    core.done(at);
+    keep(e.held_, held);
+    keep(out, minus(held, moved));
+    e.view_.write.store(at, std::memory_order_relaxed);
+}
+
+// Reads left from one place and right from another, in sixteenths. After a RESET it clears those stretches first.
+#define REENCODE_FRESH(e, ...)                                                                                         \
+    if (__builtin_expect((e).staleCount_ != 0, 0))                                                                     \
+        for (const uint32_t place : {__VA_ARGS__})                                                                     \
+            if ((e).memory_->stale[(place & 0xffff) / kBinFrames].load(std::memory_order_relaxed))                     \
+    (e).clearBin((place & 0xffff) / kBinFrames)
+
+} // namespace reencode
