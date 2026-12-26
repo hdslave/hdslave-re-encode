@@ -11,7 +11,8 @@ loop that goes past 100 %.
 It has the controls of a well-known 12-bit effect plug-in and follows that plug-in's public documentation
 ([credits](THIRD_PARTY.md)). The code, the panel and the thirty programs are new.
 
-**Status:** version 0.1.0 passes its tests on a Mac and on an emulated SP-16 processor. It has not run on an SP-16 yet.
+**Status:** version 0.1.0 passes its tests on a Mac. Its first build passed on an emulated SP-16 processor too. The faster cores
+and the fixes since then have still to be run there. It has not run on an SP-16 yet.
 
 ![The code page](docs/panel/code.png)
 
@@ -215,8 +216,8 @@ thread sanitizers.
 
 ## Cost
 
-Instructions for a block of 64 frames at 44.1 kHz, counted on an emulated Cortex-A9 with `tools/cost.sh` (version 0.1.0). How
-long that takes on an SP-16 is not measured yet.
+Instructions for a block of 64 frames at 44.1 kHz, counted on an emulated Cortex-A9 with `tools/cost.sh`. These are the numbers of
+the first build of 0.1.0, before the cores were made faster. How long that takes on an SP-16 is not measured yet.
 
 | What plays | Instructions a block |
 | --- | --- |
