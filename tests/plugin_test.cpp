@@ -2685,8 +2685,19 @@ void testBetween(int rounds)
     for (int i = 0; i < rounds; ++i)
     {
         bankKey(p, kKeys[rng.below(5)]);
-        look();
+        if (i % 16 == 0) // seldom, since the keys are what has to meet the program changes
+            look();
     }
+    // With something to undo in one of the two only: a second look would find nothing, and read before the start of the list.
+    const auto fresh = p.save();
+    for (int i = 0; i < rounds / 6; ++i)
+    {
+        p.load(fresh); // which empties the lists
+        bankKey(p, kBitsKey);
+        for (int k = 0; k < 6; ++k)
+            bankKey(p, k % 2 ? kRedoKey : kUndoKeyOfBank);
+    }
+    look();
     stop = true;
     first.join();
     p.run(64, {});
