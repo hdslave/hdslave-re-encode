@@ -149,12 +149,21 @@ int semitones(int byte)
     const int s = byte < 128 ? byte : byte - 256;
     return s > 36 ? 36 : s < -36 ? -36 : s;
 }
-int highestBit(int word)
+// Set bits side by side, from the highest one down: a piece as long as the lowest of them says, and how many of those there
+// are in a row.
+struct Pieces
 {
-    int b = 0;
-    while (word >> (b + 1))
-        ++b;
-    return b;
+    int ticks, times;
+};
+Pieces pieces(int word)
+{
+    int high = 0;
+    while (word >> (high + 1))
+        ++high;
+    int low = high;
+    while (low > 0 && word >> (low - 1) & 1)
+        --low;
+    return {1 << low, 2 << (high - low)};
 }
 } // namespace
 
@@ -183,17 +192,24 @@ void comment(const double* p, int slot, double clock, char* out, size_t size)
         else
             std::snprintf(out, size, format, parts...);
     };
-    if (op == 0)
-        return say("%s", core == kSeq || core == kVox || core == kTap ? "off" : "no operation");
+    if (core == kVox && whole(p[iOp1]) == 0)
+    {
+        static const char* const kSpeaks[] = {"off", "a buzz, no mouth", "the sound and a buzz, no mouth", "a whisper, no mouth", "a low buzz, no mouth"};
+        return say("%s", slot ? kSpeaks[op] : "no mouth");
+    }
+    if (op == 0 && core != kVox) // whose digits shape the mouth in any case
+        return say("%s", core == kSeq || core == kTap ? "off" : "no operation");
     const bool second = slot == 1, address = core == kCpu || (core == kUsr && second);
+    // These two go by the address: with a clock that runs backwards, what lies behind a place is still to come round.
+    const auto late = [&](int byte) { return address && p[iReverse] > 0.5 && byte ? kFrames - delay(byte) : delay(byte); };
     if (second && op == kSub && core != kBit && core != kSeq && core != kTap && core != kVox)
-        return say("delay %s | %s", time(delay(high), clock).at, time(delay(low), clock).at);
+        return say("delay %s | %s", time(late(high), clock).at, time(late(low), clock).at);
     if (address)
     {
         if (! second)
             switch (op)
             {
-            case kAnd: return word ? say("repeats %s", time(1 << highestBit(word), clock).at) : say("nothing is set");
+            case kAnd: return word ? say("repeats %s x%d", time(pieces(word).ticks, clock).at, pieces(word).times) : say("nothing is set");
             case kMul: return say("speed x%.3f%s", (word & 0x7fff) / 256.0, word & 0x8000 ? " backwards" : "");
             default:
             {
@@ -203,14 +219,14 @@ void comment(const double* p, int slot, double clock, char* out, size_t size)
             }
         switch (op)
         {
-        case kOr: return word ? say("holds %s", time(1 << highestBit(word), clock).at) : say("nothing is set");
+        case kOr: return word ? say("holds %s x%d", time(pieces(word).ticks, clock).at, pieces(word).times) : say("nothing is set");
         case kXor:
             if (word == 0)
                 return say("nothing is set");
             if ((word & (word + 1)) == 0) // all the lower bits
                 return say("backwards in %s", time(word + 1, clock).at);
-            return say("trades %s", time(1 << highestBit(word), clock).at);
-        default: return low ? say("in %s, delay %s", eighths(high).at, time(delay(low), clock).at) : say("in %s", eighths(high).at);
+            return say("trades %s", time(pieces(word).ticks, clock).at);
+        default: return low ? say("in %s, delay %s", eighths(high).at, time(late(low), clock).at) : say("in %s", eighths(high).at);
         }
     }
     const int apart = high >> 4;

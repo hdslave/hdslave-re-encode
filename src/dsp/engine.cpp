@@ -123,7 +123,7 @@ template <int one, int two> struct Engine::Cpu
         }
         else if (one >= kIsPlace)
         {
-            if ((at / Formula::kLanes | e.cycle_ << 12) != e.groupOf_)
+            if ((at / Formula::kLanes | e.cycle_ << 12 & kKnown) != e.groupOf_)
                 e.newGroup(at);
             formula = e.group_[at % Formula::kLanes];
             if (one == kIsPlace)
@@ -132,6 +132,7 @@ template <int one, int two> struct Engine::Cpu
                 left = right = (base - ((formula & 0xffff) << 4)) & kPlaces20;
         }
         middle = one >= kIsLevel ? formula << 4 : left;
+        bool works = true; // the first instruction, in this eighth
 
         if (two == kOr)
         {
@@ -145,7 +146,8 @@ template <int one, int two> struct Engine::Cpu
         }
         else if (two == kMsk)
         {
-            if (! ((steps >> (7 - (at >> 13))) & 1))
+            works = (steps >> (7 - (at >> 13))) & 1;
+            if (! works)
                 left = right = base;
             left = (left - back) & kPlaces20;
             right = (right - back) & kPlaces20;
@@ -162,11 +164,13 @@ template <int one, int two> struct Engine::Cpu
             lfo += rate;
         else if (one == kOsc)
             low += rate;
-        if (one == kIsLevel)
+        if (one == kIsLevel && works)
             return twelve(times(x, static_cast<float>(static_cast<int32_t>(formula & 0xff)) * (1.0f / 255.0f)));
         if (one == kIsSound)
         {
             keep(e.source_, x);
+            if (! works)
+                return x;
             const float s = static_cast<float>(static_cast<int32_t>(formula & 0xff) - 128) * (1.0f / 128.0f);
             return twelve(times(pairOf(e.level_), s));
         }
@@ -185,7 +189,7 @@ template <int one, int two> struct Engine::Cpu
 
 REENCODE_NOINLINE void Engine::newGroup(uint32_t at)
 {
-    groupOf_ = at / Formula::kLanes | cycle_ << 12;
+    groupOf_ = at / Formula::kLanes | (cycle_ << 12 & kKnown);
     formula_.run(at & ~static_cast<uint32_t>(Formula::kLanes - 1), cycle_, words_[0], words_[1], group_);
 }
 
@@ -298,16 +302,16 @@ bool Memory::read(uint32_t* to) const
     return before % 2 == 0 && edition.load(std::memory_order_relaxed) == before;
 }
 
-// Another memory is in place, already measured and with nothing stale.
+// Another memory is in place, already measured. One that was played before may still have stretches to clear.
 void Engine::adopt()
 {
-    loudCount_ = 0;
+    loudCount_ = staleCount_ = 0;
     for (int b = 0; b < kBins; ++b)
     {
         loudCount_ += memory_->loud[b] != 0;
+        staleCount_ += memory_->stale[b].load(std::memory_order_relaxed);
         view_.bins[b].store(shown(memory_->loud[b]), std::memory_order_relaxed);
     }
-    staleCount_ = 0;
     bin_ = kBins;
     peak_[0] = peak_[1] = 0;
     shared_.store(memory_, std::memory_order_release);
@@ -315,6 +319,7 @@ void Engine::adopt()
 
 Memory* Engine::exchange(Memory* fresh)
 {
+    leaveBin(); // the old one may come back
     Memory* const old = memory_;
     memory_ = fresh;
     adopt();
@@ -353,6 +358,7 @@ void Engine::restartBounce()
 {
     shadowLeft_ = kFrames;
     shadowBin_ = kBins;
+    spokenAt_ = phase_;
 }
 
 Memory* Engine::bouncedInto()
@@ -378,7 +384,7 @@ REENCODE_NOINLINE void Engine::record(uint32_t at, const float* now)
     if (bin != shadowBin_)
     {
         // The stretch it began in is entered twice, at both ends.
-        shadowMost_ = shadowLeft_ > kBinFrames ? 0 : shadow_->loud[bin];
+        shadowMost_ = shadowLeft_ >= kBinFrames ? 0 : shadow_->loud[bin];
         shadowBin_ = bin;
     }
     const auto larger = static_cast<uint32_t>(most[0] > most[1] ? most[0] : most[1]);
@@ -434,6 +440,7 @@ void Engine::restart(bool empty)
     restartBounce();
     if (! empty || controls.protect)
         return;
+    quietLoop(); // or the last frames would bring all of it back
     willWrite();
     peak_[0] = peak_[1] = 0;
     for (int b = 0; b < kBins; ++b)
@@ -446,28 +453,37 @@ void Engine::restart(bool empty)
     loudCount_ = 0;
 }
 
+// What is on its way from the memory back into it
+void Engine::quietLoop()
+{
+    up1_.reset();
+    down1_.reset();
+    clip1_.reset();
+    lift1_.reset();
+    trim_.reset();
+    filter_.clear();
+    for (int i = 0; i < 2; ++i)
+        back2_[i] = dc_[i] = held_[i] = level_[i] = source_[i] = 0.0f;
+    for (float& x : analog_)
+        x = 0.0f;
+    std::memset(spoken_, 0, sizeof spoken_);
+}
+
 void Engine::reset()
 {
     following_ = false;
     leaveBin();
     reversed_ = controls.reverse;
+    startCore();
     restart(true);
-    up1_.reset();
-    down1_.reset();
+    quietLoop(); // a protected memory as well
     up2_.reset();
     down2_.reset();
-    clip1_.reset();
     clip2_.reset();
-    lift1_.reset();
     lift2_.reset();
-    trim_.reset();
     limiter_.reset();
-    filter_.clear();
-    for (int i = 0; i < 2; ++i)
-        back2_[i] = dc_[i] = held_[i] = 0.0f;
-    startCore();
     for (int i = 0; i < 4; ++i)
-        analog_[i] = meterIn_[i] = meterOut_[i] = 0.0f;
+        meterIn_[i] = meterOut_[i] = 0.0f;
     std::memset(dry_, 0, sizeof dry_);
     delayed_[0] = delayed_[1] = 0.0f;
     turn_.reset();
@@ -521,17 +537,24 @@ void Engine::update()
 
     setCore();
 
-    // How often a sound goes round until 70 dB are gone, each time through the whole memory at most.
-    if (c.feedback != roundsOf_)
+    // How often a sound goes round until 70 dB are gone, each time through the whole memory at most. BIT makes loud out of
+    // quiet, and what plays parts of the memory again and again may go on by itself long before 100 %.
+    const float endless = c.core == kBit && (c.one != 0 || c.two != 0) ? 0.0004f
+                          : c.core == kSeq || c.core == kUsr || (c.core == kCpu && c.one == kMul) ? 0.6f : 0.999f;
+    if (c.feedback != roundsOf_ || endless != endlessFrom_)
     {
         roundsOf_ = c.feedback;
-        rounds_ = c.feedback >= 0.999f ? 1.0e9f : c.feedback <= 0.0003f ? 1.0f : 2.0f + std::log(0.0003f) / std::log(c.feedback);
+        endlessFrom_ = endless;
+        rounds_ = c.feedback >= endless ? 1.0e9f : c.feedback <= 0.0003f ? 1.0f : 2.0f + std::log(0.0003f) / std::log(c.feedback);
     }
     if (c.place != setPlace_)
     {
         setPlace_ = c.place;
         filter_.clear(); // it would play what it held when it was last switched off
     }
+
+    if (! c.limiter)
+        limiter_.reset(); // it would go on where it was when it was last switched off
 
     writing_ = ! c.protect;
     if (writing_)
@@ -548,6 +571,7 @@ void Engine::update()
         reversed_ = c.reverse;
         if (! following_)
             phase_ = ~phase_; // the same place, from where it now goes the other way
+        restartBounce();
     }
 }
 
@@ -640,9 +664,16 @@ void Engine::clock()
                 cycles = std::fmod(cycles, 1048576.0);
             auto whole = static_cast<int32_t>(cycles);
             whole -= static_cast<double>(whole) > cycles;
-            const uint64_t target = sixtyFour(cycles - static_cast<double>(whole));
+            double part = cycles - static_cast<double>(whole);
+            if (part >= 1.0) // a hair before a cycle ends, rounded
+            {
+                part = 0.0;
+                ++whole;
+            }
+            const uint64_t target = sixtyFour(part);
             const auto off = static_cast<int64_t>(target - phase_);
             constexpr int64_t kTick = int64_t(1) << 48;
+            // A jump by whole cycles is none: in a loop of one bar, 1:2 is still every second time.
             if (! following_ || off > 64 * kTick || off < -64 * kTick)
             {
                 leaveBin();
@@ -887,6 +918,11 @@ REENCODE_NOINLINE void Engine::frames(const float* inL, const float* inR, float*
         keep(outL + i, outR + i, f);
     }
     dryAt_ = dryAt;
+    if (at_[kMix] == 1.0f && pace_[kMix] == 0.0f) // nothing old when it is needed again
+    {
+        turn_.reset();
+        delayed_[0] = delayed_[1] = 0.0f;
+    }
     loudest_ = mostOf(loudest);
     loudIn_ = mostOf(loudIn);
     store(meterIn_, mostIn);

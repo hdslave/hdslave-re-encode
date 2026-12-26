@@ -60,7 +60,7 @@ const Program kFactory[kPrograms] = {
     {"octave-ghost",      "Octave Ghost",      kCpu, {kMul, 0x02, 0x00,   kSub, 0xc0, 0xb8, 0.5,   kStd, cQuarter, 0, 0,     1, -0.18, kFb,  0.55, 1, 0, 0,     0.50}, ""},
     {"fold-line",         "Fold Line",         kBit, {kClear, 0x00, 0x1f, kXor, 0x06, 0x00,  0.5,   kOff, c1,       0, 0.30,  1, -0.20, kEnd, 0,    0, 0, -0.52, 0.75}, ""},
     {"bell-jar",          "Bell Jar",          kRng, {kSine, 0xb8, 0xff,  kSub, 0xc4, 0xc9,  0.5,   kOff, c1,       0, 0,     1, -0.20, kFb,  0.50, 1, 0, 0,     0.45}, ""},
-    {"under-twin",        "Under Twin",        kPit, {kDuo, 0xf4, 0x07,   kGrains, 0xb4, 0x90, 0.5, kOff, c1,       0, 0,     1, -0.20, kEnd, 0.20, 0, 0, 0,     0.50}, ""},
+    {"under-twin",        "Under Twin",        kPit, {kDuo, 0xf4, 0x07,   kGrains, 0xb4, 0x90, 0.5, kOff, c1,       0, 0,     1, -0.20, kEnd, 0.28, 0, 0, 0,     0.50}, ""},
     {"talking-loop",      "Talking Loop",      kVox, {kMan, 0x18, 0x39,   kBuzz, 0xa5, 0x14, 0.5,   kStd, c1,       0, 0.24,  1, 0,     kEnd, 0,    0, 0, 0,     0.90}, ""},
     {"small-print",       "Small Print",       kUsr, {kGen, 0x05, 0x03,   kNop2, 0x00, 0x2a, 0.25,  kOff, c1,       0, 0.24,  1, -0.20, kEnd, 0,    0, 0, 0,     0.80}, "t*(t>>9&a|t>>11&b)"},
 };

@@ -21,3 +21,26 @@ void plainRender(const void* controls, const char* formula, const float* inL, co
     e.reset();
     e.process(inL, inR, outL, outR, n);
 }
+
+void plainBounce(const void* controls, const char* formula, const unsigned* from, unsigned* to)
+{
+    using namespace reencode_plain;
+    static Engine e;
+    e.init(44100.0);
+    std::memcpy(&e.controls, controls, sizeof e.controls);
+    e.formula(formula);
+    e.reset();
+    auto* const m = new Memory();
+    std::copy(from, from + kFrames, m->frames);
+    m->measure();
+    delete e.exchange(m);
+    e.update();
+    e.bounce(new Memory());
+    const float quiet[64] = {};
+    float out[64];
+    for (int i = 0; i < 600 && ! e.bounced(); ++i)
+        e.process(quiet, quiet, out, out, 64);
+    Memory* const got = e.bouncedInto();
+    std::copy(got->frames, got->frames + kFrames, to);
+    delete got;
+}

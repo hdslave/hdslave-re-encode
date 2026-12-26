@@ -1115,7 +1115,7 @@ void taps()
                     {
                         const int late = ops[s] == 4 ? room[k] + s * 23 * (k + 1) : k * (8192 >> ops[s]);
                         const int x = side(sound[static_cast<size_t>((c.reverse ? at + late : at - late) & 0xffff)], s);
-                        sum += (c.one == 4 || c.two == 4) && n % 2 ? -x : x;
+                        sum += ops[s] == 4 && n % 2 ? -x : x;
                         ++n;
                     }
                 if (ops[s] == 0)
@@ -1187,7 +1187,24 @@ void rings()
             CHECK(held > 0.8 * want - 2 && held < want + 2, "%d values for %.0f", held, want);
         }
     }
-
+    // SUB is a delay behind the writer, whichever way that goes, but in CPU and USR it subtracts from the address.
+    const std::vector<uint32_t> sound = loudNoise();
+    for (const int core : {kCpu, kRng, kUsr})
+        for (const bool back : {false, true})
+        {
+            Controls c = plain();
+            c.core = core;
+            c.two = kSub;
+            c.high2 = 0x93, c.low2 = 0xc1;
+            c.reverse = back;
+            const auto m = played(e, c, sound);
+            const int late[2] = {static_cast<int>(delayTicks(0x93)), static_cast<int>(delayTicks(0xc1))};
+            int wrong = 0;
+            for (int at = 0; at < kFrames; ++at)
+                for (int s = 0; s < 2; ++s)
+                    wrong += side(m->frames[at], s) != side(sound[static_cast<size_t>((back && core == kRng ? at + late[s] : at - late[s]) & 0xffff)], s);
+            CHECK(wrong == 0, "SUB of core %d, back %d: %d wrong", core, back, wrong);
+        }
 }
 
 void pitches()
@@ -1270,7 +1287,27 @@ void formulaCore()
         }
         CHECK(wrong == 0, "%s as %d: %d wrong", text, c.one, wrong);
     }
-
+    // MSK says in which eighths it works, whatever it does there.
+    const std::vector<uint32_t> steady(kFrames, frame(1500, -1500));
+    for (int one = 1; one < 5; ++one)
+    {
+        Controls c = plain();
+        c.core = kUsr;
+        c.one = one;
+        c.two = kMsk;
+        c.high2 = 0xa5;
+        std::vector<uint32_t> rising(kFrames);
+        for (int i = 0; i < kFrames; ++i)
+            rising[static_cast<size_t>(i)] = frame(i >> 6, i >> 6);
+        const auto& sound2 = one < 3 ? rising : steady;
+        const auto m = played(e, c, sound2, 88200.0, one == 2 ? "4000" : "0"); // one place, a delay, no level, the lowest sound
+        for (int k = 0; k < 8; ++k)
+        {
+            const size_t at = static_cast<size_t>(k * 8192 + 6000);
+            const bool same = m->frames[at] == sound2[at];
+            CHECK(same == ! (0xa5 >> (7 - k) & 1), "operator %d in eighth %d is %d", one, k, side(m->frames[at], 0));
+        }
+    }
 }
 
 void bounces()
@@ -1297,6 +1334,55 @@ void bounces()
     run(other, Stereo(100));
     other.bounce(nullptr);
     Memory* const back = other.returned();
+    // What changes while it records leaves no hole in it: the direction, and a voice that begins to speak.
+    for (int way = 0; way < 4; ++way)
+    {
+        Engine o;
+        o.init(44100.0);
+        o.controls = plain();
+        o.controls.protect = true;
+        if (way > 1)
+        {
+            o.controls.core = kVox;
+            o.controls.high1 = o.controls.low1 = o.controls.high2 = o.controls.low2 = 0x11;
+        }
+        o.reset();
+        auto full = std::make_unique<Memory>();
+        std::fill(full->frames, full->frames + kFrames + 1, frame(1500, 1500));
+        full->measure();
+        delete o.exchange(full.release());
+        o.update();
+        double beat = 0.3;
+        const auto on = [&](int chunks) {
+            for (int i = 0; i < chunks; ++i, beat += 32 / 44100.0)
+            {
+                o.song(beat, 2.0 / 44100.0, way == 1);
+                run(o, Stereo(16));
+            }
+        };
+        if (way == 1)
+        {
+            o.controls.sync = kSyncStraight;
+            o.controls.cycle = 3;
+            o.update();
+        }
+        on(20);
+        auto into = std::make_unique<Memory>();
+        std::fill(into->frames, into->frames + kFrames + 1, 0x7fff7fffu);
+        o.bounce(into.release());
+        on(700);
+        way < 2 ? o.controls.reverse = true : (way == 2 ? o.controls.one : o.controls.two) = 1;
+        o.update();
+        for (int i = 0; i < 400 && ! o.bounced(); ++i)
+            on(100);
+        CHECK(o.bounced(), "change %d keeps it from ending", way);
+        const std::unique_ptr<Memory> got(o.bouncedInto());
+        if (got)
+        {
+            const auto holes = std::count(got->frames, got->frames + kFrames, 0x7fff7fffu);
+            CHECK(holes == 0, "change %d leaves %ld places empty", way, static_cast<long>(holes));
+        }
+    }
     CHECK(back && back->ticket == 7 && ! back->played && ! back->next && ! other.returned() && other.view().bounced.load() == 0, "a bounce that was given up");
     delete back;
 }
@@ -1368,10 +1454,12 @@ void replays()
         slow[static_cast<size_t>(i)] = frame(v, -v);
     }
     const double perFrame = 2.0 / 44100.0;
-    for (int core = 0; core < kVox; ++core)
+    for (int core = 0; core <= kVox; ++core)
         for (int one = 0; one < 5; ++one)
             for (int two = 0; two < 5; ++two)
             {
+                if (core == kVox && two == 3)
+                    continue; // new air all the time
                 Controls c = plain();
                 c.core = core;
                 c.one = one;
@@ -1412,6 +1500,43 @@ void replays()
                 }
                 CHECK(off <= 0.03 * all, "core %d, %d %d: %.3f of it differs", core, one, two, off / all);
             }
+    // A whisper is another one all the time, but the same whenever the song begins at that place.
+    Stereo said[2];
+    for (int k = 0; k < 2; ++k)
+    {
+        Engine e;
+        e.init(44100.0);
+        e.controls = plain();
+        e.controls.core = kVox;
+        e.controls.two = 3;
+        e.controls.sync = kSyncStraight;
+        e.controls.cycle = 2;
+        e.controls.protect = true;
+        e.reset();
+        auto m = std::make_unique<Memory>();
+        std::copy(slow.begin(), slow.end(), m->frames);
+        m->measure();
+        delete e.exchange(m.release());
+        e.update();
+        const int before = k * 3001;
+        double beat = 11.2;
+        for (int i = 0; i < before + 1500; ++i, beat += 16 * perFrame)
+        {
+            if (i == before)
+                beat = 37.0;
+            e.song(beat, perFrame, true);
+            const Stereo o = run(e, Stereo(16));
+            if (i >= before)
+                said[k].l.insert(said[k].l.end(), o.l.begin(), o.l.end());
+        }
+    }
+    double off = 0.0, all = 0.0;
+    for (size_t i = 8000; i < 24000; ++i)
+    {
+        off += std::pow(said[0].l[i] - said[1].l[i], 2.0);
+        all += std::pow(said[1].l[i], 2.0);
+    }
+    CHECK(all > 1.0 && off <= 0.03 * all, "a whisper: %.3f of it differs", off / all);
 }
 
 // ---- The song ---------------------------------------------------------------------------------------------------
@@ -1504,6 +1629,261 @@ void following()
     run(e, Stereo(16));
     CHECK(std::fabs(e.view().clock.load() - 66075.0f) < 3.0f, "a fifth up is %.1f Hz", static_cast<double>(e.view().clock.load()));
 }
+// The two builds of the engine, NEON and plain, read a memory alike to the last bit or the next one.
+void twins()
+{
+    const std::vector<uint32_t> sound = loudNoise();
+    for (int core = 0; core < kCores; ++core)
+        for (int round = 0; round < 10; ++round)
+        {
+            Controls c = anything();
+            c.core = core;
+            c.one = round % 5;
+            const char* const formula = kFormulas[upTo(6)];
+            Engine e;
+            e.init(44100.0);
+            const auto m = played(e, c, sound, 88200.0, formula);
+            c.freq = static_cast<float>(clockKnob(88200.0));
+            c.sync = kSyncOff;
+            c.protect = true;
+            std::vector<uint32_t> other(kFrames);
+            plainBounce(&c, formula, sound.data(), other.data());
+            int far = 0;
+            for (size_t i = 0; i < kFrames; ++i)
+                far += std::abs(side(m->frames[i], 0) - side(other[i], 0)) > 1 || std::abs(side(m->frames[i], 1) - side(other[i], 1)) > 1;
+            CHECK(far == 0, "core %d, %d %04x %d %04x \"%s\": %d places differ", core, c.one, static_cast<unsigned>(c.high1 << 8 | c.low1), c.two,
+                  static_cast<unsigned>(c.high2 << 8 | c.low2), formula, far);
+        }
+}
+
+// Below 100 % feedback every sound ends, and within the time that the host is told, if it is told one.
+void endings()
+{
+    const auto lasts = [](Controls c, const char* formula) {
+        Engine e;
+        e.init(44100.0);
+        c.freq = 1.0f; // 8,192 frames
+        c.sync = kSyncOff;
+        c.protect = false;
+        c.mix = 1.0f;
+        e.controls = c;
+        e.formula(formula);
+        e.reset();
+        run(e, noise(12000, 0.5f));
+        const uint32_t told = e.tail();
+        if (told == INT32_MAX)
+            return -1.0f;
+        run(e, Stereo(told));
+        return peak(run(e, Stereo(4096)));
+    };
+    // The mouths that ring the most, with each excitation, and two voices that meet
+    const int worst[][5] = {{0, 1, 1}, {0, 2, 1}, {0, 3, 1}, {0, 4, 1}, {1, 0, 4}, {2, 0, 4}, {4, 0, 1}, {1, 1, 4}, {2, 1, 1}, {3, 1, 2}, {1, 2, 4}, {2, 2, 1}, {3, 2, 2}, {1, 3, 15}, {4, 3, 14}, {1, 4, 9}, {2, 4, 7}, {4, 4, 4}};
+    for (const auto& w : worst)
+    {
+        Controls c;
+        c.core = kVox;
+        c.one = w[0], c.two = w[1];
+        c.high1 = c.low1 = c.high2 = c.low2 = w[2] * 17;
+        c.feedback = 0.93f;
+        const float left = lasts(c, "");
+        CHECK(left >= 0.0f && left < 0.0004f, "VOX %d %d with mouth %d at 93 %%: %f", w[0], w[1], w[2], static_cast<double>(left));
+    }
+    for (int two = 0; two < 5; ++two)
+    {
+        Controls c;
+        c.core = kPit;
+        c.one = 3, c.two = two;
+        c.high1 = 0xfb, c.low1 = 7, c.high2 = 0x91, c.low2 = 0x20;
+        c.feedback = 0.93f;
+        const float left = lasts(c, "");
+        CHECK(left >= 0.0f && left < 0.0004f, "DUO with %d at 93 %%: %f", two, static_cast<double>(left));
+    }
+    int told = 0;
+    for (int round = 0; round < 120; ++round)
+    {
+        Controls c = anything(kCores);
+        c.core = round % kCores;
+        c.feedback = 0.9f * unit();
+        const float left = lasts(c, kFormulas[upTo(6)]);
+        told += left >= 0.0f;
+        CHECK(left < 0.0006f, "core %d, %d %02x%02x %d %02x%02x at %.0f %%: %f after its tail", c.core, c.one, static_cast<unsigned>(c.high1), static_cast<unsigned>(c.low1), c.two,
+              static_cast<unsigned>(c.high2), static_cast<unsigned>(c.low2), static_cast<double>(100.0f * c.feedback), static_cast<double>(left));
+    }
+    CHECK(told > 70, "only %d of 120 have an end", told);
+}
+
+// What is over leaves no trace.
+void traces()
+{
+    // RESET ends a loop that goes past 100 %, on every way through the converter.
+    for (const float feedback : {1.05f, 1.1f})
+        for (const int late : {0x90, 0xc0, 0x00})
+            for (const double clock : {44100.0, 20000.0})
+            {
+                Engine e;
+                e.init(44100.0);
+                e.controls = plain(clock);
+                e.controls.two = kSub;
+                e.controls.high2 = e.controls.low2 = late;
+                e.controls.feedback = feedback;
+                e.controls.place = kPlaceOff;
+                e.reset();
+                run(e, noise(44100, 0.8f));
+                CHECK(peak(run(e, Stereo(44100 * 2))) > 0.2f, "a loop at %.2f that ends", static_cast<double>(feedback));
+                e.restart(true);
+                const float left = peak(run(e, Stereo(44100 * 4)), 44100 * 3);
+                CHECK(left < 1.0e-5f, "RESET at %.2f and %02x leaves %f", static_cast<double>(feedback), static_cast<unsigned>(late), static_cast<double>(left));
+            }
+    // A memory that RESET has emptied stays empty when another one was there in between.
+    {
+        Engine e;
+        e.init(44100.0);
+        e.controls = plain();
+        e.controls.two = kSub;
+        e.controls.high2 = e.controls.low2 = 0xf8;
+        e.controls.place = kPlaceOff;
+        e.reset();
+        run(e, Stereo(20000));
+        run(e, sine(8000, 440.0, 0.6));
+        run(e, Stereo(16 * 1600));
+        e.restart(true);
+        for (int i = 0; i < 1000 && ! e.resting(); ++i)
+            run(e, Stereo(16));
+        CHECK(e.resting(), "goes on after RESET");
+        e.controls.protect = true;
+        e.update();
+        auto wiped = std::make_unique<Memory>();
+        wiped->measure();
+        Memory* const old = e.exchange(wiped.release());
+        e.update();
+        delete e.exchange(old);
+        e.update();
+        const float left = peak(run(e, Stereo(66000)));
+        CHECK(left == 0.0f, "what RESET emptied comes back at %f", static_cast<double>(left));
+    }
+    // An envelope that nobody follows has forgotten what was loud when it is used again.
+    for (int way = 0; way < 3; ++way) // the limiter, GEN, BUZ
+    {
+        Engine e;
+        e.init(44100.0);
+        e.controls = plain(352800.0);
+        e.formula("t<<3");
+        const auto on = [&](bool now) {
+            if (way == 0)
+                e.controls.limiter = now;
+            else
+            {
+                e.controls.core = ! now ? kCpu : way == 1 ? kUsr : kVox;
+                e.controls.one = ! now ? 0 : way == 1 ? 4 : 0;
+                e.controls.two = now && way == 2 ? 1 : 0;
+            }
+            e.update();
+        };
+        on(true);
+        e.reset();
+        run(e, noise(30000, way ? 0.9f : 4.0f));
+        on(false);
+        run(e, way ? Stereo(60000) : sine(60000, 441.0, 0.1));
+        on(true);
+        if (way == 0)
+        {
+            const Stereo out = run(e, sine(20000, 441.0, 0.1)); // in step with the last one
+            CHECK(peak(out, 0) > 0.0f, "nothing is heard");
+            Sound start(out.l.begin() + 200, out.l.begin() + 700), later(out.l.begin() + 15200, out.l.begin() + 15700);
+            const float a = *std::max_element(start.begin(), start.end()), b = *std::max_element(later.begin(), later.end());
+            CHECK(a > 0.97f * b, "the limiter begins at %f of its gain", static_cast<double>(a / b));
+        }
+        else
+        {
+            const float left = peak(run(e, Stereo(20000)));
+            CHECK(left < 0.0005f, "%s speaks at %f after a silence", way == 1 ? "GEN" : "BUZ", static_cast<double>(left));
+        }
+    }
+    // At MIX 100 % nothing of the dry sound is left, however slowly the knob got there.
+    for (const double rate : {44100.0, 192000.0})
+    {
+        Engine e;
+        e.init(rate);
+        e.controls = plain();
+        e.controls.mix = 0.5f;
+        e.controls.protect = true;
+        e.reset();
+        run(e, noise(1600, 0.5f));
+        e.controls.mix = 1.0f;
+        e.update();
+        const auto n = static_cast<size_t>(rate);
+        const float left = peak(run(e, noise(n * 2, 0.9f)), n * 2 - 4096);
+        CHECK(left == 0.0f, "MIX at 100 %% leaves %g", static_cast<double>(left));
+    }
+}
+
+// The last eighth before the song's first beat plays like any other.
+void before()
+{
+    std::vector<uint32_t> tone(kFrames);
+    for (int i = 0; i < kFrames; ++i)
+    {
+        const int v = static_cast<int>(1500.0 * std::sin(2.0 * kPi * 2048.0 * i / 65536.0));
+        tone[static_cast<size_t>(i)] = frame(v, v);
+    }
+    for (const int core : {kSeq, kPit, kRng, kUsr})
+    {
+        Sound out[2];
+        for (int k = 0; k < 2; ++k)
+        {
+            Engine e;
+            e.init(44100.0);
+            Controls& c = e.controls;
+            c = plain();
+            c.core = core;
+            c.sync = kSyncStraight;
+            c.cycle = 3;
+            c.protect = true;
+            c.one = core == kRng ? 4 : 1, c.two = core == kRng ? 0 : 1;
+            c.high1 = core == kPit ? 12 : 0x11, c.low1 = core == kRng ? 255 : core == kPit ? 0 : 0x11;
+            c.high2 = core == kPit ? 0xd0 : 0x11, c.low2 = core == kPit ? 0xc0 : 0x11;
+            e.formula("t^n*0");
+            e.reset();
+            auto m = std::make_unique<Memory>();
+            std::copy(tone.begin(), tone.end(), m->frames);
+            m->measure();
+            delete e.exchange(m.release());
+            e.update();
+            double beat = k ? 3.6 : -0.4;
+            for (int i = 0; i < 550; ++i, beat += 32 / 44100.0)
+            {
+                e.song(beat, 2.0 / 44100.0, true);
+                const Stereo o = run(e, Stereo(16));
+                out[k].insert(out[k].end(), o.l.begin(), o.l.end());
+            }
+        }
+        double off = 0.0, all = 0.0;
+        for (size_t i = 0; i < 8000; ++i)
+        {
+            off += std::pow(static_cast<double>(out[0][i]) - out[1][i], 2.0);
+            all += std::pow(static_cast<double>(out[1][i]), 2.0);
+        }
+        // A random ring has other values in another cycle, but a ring it has to be.
+        if (core == kRng)
+        {
+            int steps = 0;
+            for (size_t i = 1000; i < 8000; ++i)
+                steps += out[0][i] == 0.0f;
+            const auto [low, high] = std::minmax_element(out[0].begin() + 1000, out[0].begin() + 8000);
+            CHECK(*high > *low && steps < 7000, "no ring before the first beat");
+        }
+        else
+            CHECK(off <= 0.01 * all + 1.0e-9, "core %d before the first beat: %.3f of it differs", core, off / all);
+    }
+    Engine e;
+    e.init(44100.0);
+    e.controls = plain();
+    e.controls.sync = kSyncStraight;
+    e.reset();
+    e.song(-1.0e-18, 2.0 / 44100.0, true);
+    run(e, Stereo(16));
+    CHECK(e.view().write.load() < 40 || e.view().write.load() > 65500, "a hair before the first beat is at %u", e.view().write.load());
+}
 } // namespace
 
 // --part N OF runs every OF-th of them, starting with the N-th.
@@ -1518,7 +1898,7 @@ int main(int argc, char** argv)
                {"limiter", limiter},           {"mixing", mixing},     {"following", following}, {"nonsense 1", nonsense<0>}, {"nonsense 2", nonsense<1>}, {"nonsense 3", nonsense<2>},
                {"placing", placing},           {"formulas", formulas}, {"cores", cores},       {"bits", bits},     {"steps", steps},
                {"taps", taps}, {"rings", rings}, {"pitches", pitches}, {"formula core", formulaCore}, {"bounces", bounces},
-               {"voices", voices},             {"replays", replays}};
+               {"voices", voices},             {"replays", replays}, {"twins", twins}, {"endings", endings}, {"traces", traces}, {"before", before}};
     int part = 1, parts = 1;
     if (argc > 3 && ! std::strcmp(argv[1], "--part"))
         part = std::atoi(argv[2]), parts = std::atoi(argv[3]);

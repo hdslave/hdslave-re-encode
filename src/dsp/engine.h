@@ -224,6 +224,7 @@ class Engine
     void clearBin(uint32_t bin);
     void newRandom(uint32_t k);
     void adopt();
+    void quietLoop();
     void willWrite();
     void wroteLast();
     void anchor(int32_t cycles);
@@ -265,13 +266,16 @@ class Engine
     int doing_ = 0;                     // SEQ: what this eighth does
     int tapCount_[2] = {};
     uint32_t taps_[2][16] = {};
+    bool room_[2] = {};
     float tapGain_[2] = {}, loopScale_ = 1.0f;
     float depthOf_[2] = {}, sampled_[2] = {}; // RNG
+    // What is worked out once for a step, a grain or a group of ticks is kept with its number, which has 31 bits: none is ~0.
+    static constexpr uint32_t kKnown = 0x7fffffff;
     uint32_t sampledOf_ = ~0u;
     uint32_t grainOf_[2] = {~0u, ~0u};  // PIT
     alignas(16) float grainFrom_[2][2] = {}, grainWay_[2][2] = {};
     float grainLong_ = 2048.0f, tune_[2] = {};
-    float grainBack_[2] = {}, grainSpread_ = 0.0f;
+    float grainBack_[2] = {}, grainSpread_ = 0.0f, duo_ = 0.0f;
     Formula formula_;                   // USR
     uint32_t groupOf_ = ~0u;
     uint32_t group_[Formula::kLanes] = {};
@@ -311,7 +315,8 @@ class Engine
         if (jump_)
             at = target;
         pace = (target - at) * glide_ * (1.0f / kChunk);
-        if (absOf(target - at) < 1.0e-6f)
+        // Near enough, before the steps get so small that adding one changes nothing
+        if (absOf(target - at) < 1.0e-6f + 1.0e-4f * absOf(target))
         {
             at = target;
             pace = 0.0f;
@@ -332,7 +337,7 @@ class Engine
     float loudest_ = 0.0f, loudIn_ = 0.0f; // of the output and the input in this chunk
     bool hush_ = false;                    // the input was silent in the last one
     int rested_ = 0;
-    float rounds_ = 1.0f, roundsOf_ = 0.0f; // through the memory until 70 dB are gone, with this feedback
+    float rounds_ = 1.0f, roundsOf_ = 0.0f, endlessFrom_ = 0.0f; // through the memory until 70 dB are gone, with this feedback
     std::atomic<uint32_t> tail_{0};
     View view_;
 };

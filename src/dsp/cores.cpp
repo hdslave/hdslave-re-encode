@@ -23,6 +23,10 @@ REENCODE_INLINE F4 sines(U4 phases)
     return y * plusTimes(splat(0.775f), splat(0.225f), vabs(y));
 }
 
+// A mouth is louder at its formants, and the buzz where its pulses are, than the sound that goes in. The loop takes that much
+// less, measured with all mouths, so that feedback below 100 % ends here too.
+constexpr float kMouthLoop[2][5] = {{1.0f, 0.57f, 0.47f, 0.39f, 0.57f}, {0.31f, 0.29f, 0.19f, 0.66f, 0.24f}};
+// 1 / sqrt(n)
 constexpr float kRoots[17] = {0.0f,        1.0f,        0.70710678f, 0.57735027f, 0.5f,        0.44721360f, 0.40824829f, 0.37796447f, 0.35355339f,
                               0.33333333f, 0.31622777f, 0.30151134f, 0.28867513f, 0.27735010f, 0.26726124f, 0.25819889f, 0.25f};
 // Echoes that share no divisor, for a room.
@@ -212,7 +216,7 @@ struct Engine::Cores
         template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
         {
             const uint32_t step = at >> 13, in = at & 0x1fff, start = at & 0xe000;
-            if ((step | e.cycle_ << 3) != e.stepOf_)
+            if ((step | (e.cycle_ << 3 & kKnown)) != e.stepOf_)
                 e.newStep(step);
             uint32_t place = at << 4;
             switch (e.doing_)
@@ -239,7 +243,7 @@ struct Engine::Cores
     };
 
     // ---- TAP --------------------------------------------------------------------------------------------------------
-    template <bool room> struct Tap
+    struct Tap
     {
         static constexpr bool kSparse = true;
         Engine& e;
@@ -248,7 +252,7 @@ struct Engine::Cores
         Tap(Engine& engine, const uint32_t* memory, uint32_t) : e(engine), m(memory) {}
         template <bool usual, bool backwards> REENCODE_INLINE int32_t sum(uint32_t at, int side) const
         {
-            // An echo and the next one: in a room, the second of the two is upside down.
+            // An echo and the next one: in a room, every second one is upside down.
             int32_t all = 0, others = 0;
             const uint32_t* tap = e.taps_[side];
             const auto echo = [&]() REENCODE_LAMBDA {
@@ -264,7 +268,7 @@ struct Engine::Cores
             }
             if (n)
                 all += echo();
-            return room ? all - others : all + others;
+            return e.room_[side] ? all - others : all + others;
         }
         template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
         {
@@ -292,12 +296,13 @@ struct Engine::Cores
         uint32_t left = 0, right = 0;
 
         Rng(Engine& engine, const uint32_t* memory, uint32_t n)
-            : e(engine), m(memory), backLeft(e.back_[0] >> 4), backRight(e.back_[1] >> 4), ticks(n), apart(e.controls.high1 & 0x80 ? 1u << 30 : 0),
+            : e(engine), m(memory), backLeft(behind(0)), backRight(behind(1)), ticks(n), apart(e.controls.high1 & 0x80 ? 1u << 30 : 0),
               apart2(kSecond && e.controls.high2 & 0x80 ? 1u << 30 : 0), rates(four(rateOf(0), rateOf(0), rateOf(1), rateOf(1))),
               turns(four(partOf(0), partOf(0) + apart, partOf(1), partOf(1) + apart2)), depth(depths(e.depthOf_[0], e.depthOf_[1])),
               still(stills(e.depthOf_[0], e.depthOf_[1])), bend(e.depthOf_[1]), noise(e.turns_[0])
         {
         }
+        REENCODE_INLINE uint32_t behind(int side) const { return e.reversed_ ? 0u - (e.back_[side] >> 4) : e.back_[side] >> 4; }
         REENCODE_INLINE uint32_t rateOf(int i) const { return static_cast<uint32_t>(e.turnRate_[i]); }
         REENCODE_INLINE uint32_t partOf(int i) const { return static_cast<uint32_t>(e.turns_[i]); }
         // AM goes from nothing to all of it, RING through nothing and upside down.
@@ -334,9 +339,9 @@ struct Engine::Cores
                 else if (one == 4)
                 {
                     noise += rateOf(0);
-                    if (static_cast<uint32_t>(noise >> 32) != e.sampledOf_)
+                    if ((static_cast<uint32_t>(noise >> 32) & kKnown) != e.sampledOf_)
                     {
-                        e.sampledOf_ = static_cast<uint32_t>(noise >> 32);
+                        e.sampledOf_ = static_cast<uint32_t>(noise >> 32) & kKnown;
                         const uint32_t any = hash(e.sampledOf_);
                         e.sampled_[0] = static_cast<float>(static_cast<int32_t>(any & 0xffff) - 32768) * (1.0f / 32768.0f);
                         e.sampled_[1] = apart ? static_cast<float>(static_cast<int32_t>(any >> 16) - 32768) * (1.0f / 32768.0f) : e.sampled_[0];
@@ -380,7 +385,7 @@ struct Engine::Cores
             last = known ? phase : ~(phase + rate); // as if one began now
             take();
         }
-        static REENCODE_INLINE uint32_t grain(uint64_t turns, uint32_t which) { return static_cast<uint32_t>((turns + (which ? 0x80000000u : 0u)) >> 32); }
+        static REENCODE_INLINE uint32_t grain(uint64_t turns, uint32_t which) { return static_cast<uint32_t>((turns + (which ? 0x80000000u : 0u)) >> 32) & kKnown; }
         REENCODE_INLINE void take()
         {
             from = load(e.grainFrom_[0]);
@@ -428,7 +433,7 @@ struct Engine::Cores
             // 0 where the first grain begins, 1 in its middle
             const Pair up = high(minusTimes(splat(1.0f), splat(2.0f), vabs(part32(phases)))), share = times(times(up, up), minusTimes(both(3.0f), up, 2.0f));
             const Pair sum = plusTimes(b, minus(a, b), share);
-            return twelve(two ? times(sum, 0.70710678f) : sum);
+            return twelve(two ? times(sum, e.duo_) : sum);
         }
         REENCODE_INLINE void done(uint32_t)
         {
@@ -492,7 +497,7 @@ int digitOf(const uint32_t* words, uint32_t step) { return static_cast<int>(word
 // SEQ: each instruction's operator says in which cycles its four eighths do something.
 REENCODE_NOINLINE void Engine::newStep(uint32_t step)
 {
-    stepOf_ = step | cycle_ << 3;
+    stepOf_ = step | (cycle_ << 3 & kKnown);
     bool does = false;
     switch (step < 4 ? controls.one : controls.two)
     {
@@ -539,6 +544,10 @@ void Engine::anchorCore(uint64_t ticks)
         grainOf_[i] = ~0u;
     }
     sampledOf_ = stepOf_ = groupOf_ = ~0u;
+    // The buzz goes round once in 400 ticks, or in 800.
+    const uint32_t round = controls.two == 4 ? 800 : 400;
+    buzz_ = static_cast<uint32_t>((ticks % round << 32) / round);
+    hiss_ = hash(static_cast<uint32_t>(ticks)) | 1;
 }
 
 void Engine::startCore()
@@ -550,8 +559,6 @@ void Engine::startCore()
         formant_[i] = narrow_[i] = loud_[i] = 0.1f * static_cast<float>(i + 1);
     level_[0] = level_[1] = 0.0f;
     source_[0] = source_[1] = 0.0f;
-    buzz_ = 0;
-    hiss_ = 1;
     grainOf_[0] = grainOf_[1] = ~0u;
     sampledOf_ = stepOf_ = groupOf_ = ~0u;
 }
@@ -560,8 +567,16 @@ void Engine::setCore()
 {
     const Controls& c = controls;
     loopScale_ = 1.0f;
+    const bool spoke = speaks_;
     speaks_ = c.core == kVox && (c.one != 0 || c.two != 0);
     follows_ = speaks_ || (c.core == kUsr && c.one == 4);
+    // Nothing of what was heard before the voice or the formula was last switched off
+    if (! follows_)
+        level_[0] = level_[1] = 0.0f;
+    if (! speaks_ || c.one == 0)
+        std::memset(spoken_, 0, sizeof spoken_);
+    if (speaks_ && ! spoke)
+        spokenAt_ = phase_; // from here on it records what is said
     stepOf_ = ~0u;
     attack_ = 1.0f / (0.002f * rate2_);
     release_ = 1.0f / (0.05f * rate2_);
@@ -586,11 +601,12 @@ void Engine::setCore()
             if (op[s] == 0)
                 taps_[s][n++] = 0;
             tapCount_[s] = n;
+            room_[s] = op[s] == 4;
             tapGain_[s] = kRoots[n] * (1.0f / kFullScale);
             most = n > most ? n : most;
         }
         loopScale_ = kRoots[most];
-        ticks_ = c.one == 4 || c.two == 4 ? &Engine::run<Cores::Tap<true>> : &Engine::run<Cores::Tap<false>>;
+        ticks_ = &Engine::run<Cores::Tap>;
         break;
     }
     case kRng:
@@ -617,12 +633,18 @@ void Engine::setCore()
         const float low = static_cast<float>(delayTicks(c.low2));
         grainBack_[0] = c.two == kSub ? static_cast<float>(delayTicks(c.high2)) : own && c.two != 3 ? low : 0.0f;
         grainBack_[1] = c.two == kSub ? low : grainBack_[0];
+        duo_ = tune_[0] == tune_[1] ? 0.5f : 0.70710678f; // two of the same are twice as loud, and not half as loud again
+        if (c.one == 3 && tune_[0] != tune_[1])
+            loopScale_ = 0.70710678f; // where both voices meet, the loop takes what they add up to
         turnRate_[0] = static_cast<uint32_t>(4294967296.0 / static_cast<double>(grainLong_));
         turnRate_[1] = 0;
         ticks_ = c.one == 3 ? &Engine::run<Cores::Pit<true>> : &Engine::run<Cores::Pit<false>>;
         break;
     }
-    case kVox: ticks_ = &Engine::run<Cores::Vox>; break;
+    case kVox:
+        loopScale_ = kMouthLoop[c.one != 0][c.two];
+        ticks_ = &Engine::run<Cores::Vox>;
+        break;
     default: break; // the first core's instructions are set already
     }
     if (c.core != coreOf_)
