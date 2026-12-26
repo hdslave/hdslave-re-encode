@@ -78,6 +78,7 @@ void PluginBase::setFromSound(uint32_t index, double v)
         return;
     const Turn turn(*this);
     reports_ |= uint64_t(1) << index;
+    mentioned_ |= uint64_t(1) << index; // the host may read it now, and a load come before the report
     set(index, v);
 }
 
@@ -254,7 +255,8 @@ void PluginBase::publish()
 uint32_t PluginBase::freeSlots() const
 {
     const uint32_t w = written_;
-    return kQueueSize - std::max(w - queueRead_.load(std::memory_order_acquire), w - queueHeard_.load(std::memory_order_acquire));
+    const uint32_t used = std::max(w - queueRead_.load(std::memory_order_acquire), w - queueHeard_.load(std::memory_order_acquire));
+    return used < kQueueSize ? kQueueSize - used : 0; // presets may go on while the host asks for nothing
 }
 
 bool PluginBase::roomFor(uint32_t edits) const { return freeSlots() >= 3 * edits + reservedSlots_; }
@@ -334,6 +336,8 @@ bool PluginBase::sendScreenEdits(uint64_t named, const clap_output_events_t* out
     const uint32_t w = queueHeard_.load(std::memory_order_relaxed);
     if (r == w || ! out || ! out->try_push)
         return r == w;
+    if (w - r > kQueueSize) // written over since: the host was told to read all values
+        r = w - kQueueSize;
 
     while (r != w)
     {

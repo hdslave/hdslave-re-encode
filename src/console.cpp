@@ -45,9 +45,12 @@ struct Name
     const char* name;
     Param param;
 };
-constexpr Name kNames[] = {{"freq", pFreq},         {"sync", pSync},   {"cycle", pCycle},  {"rev", pReverse}, {"protect", pProtect},
-                           {"in", pInput},          {"limit", pLimiter}, {"filter", pFilter}, {"place", pPlace}, {"fb", pFeedback},
-                           {"flip", pFlip},         {"inv", pInvert},  {"out", pOutput},   {"mix", pMix},     {"keys", pNotes}};
+constexpr Name kNames[] = {{"freq", pFreq},     {"sync", pSync},     {"cycle", pCycle},   {"rev", pReverse},  {"protect", pProtect},
+                           {"in", pInput},      {"limit", pLimiter}, {"filter", pFilter}, {"place", pPlace},  {"fb", pFeedback},
+                           {"flip", pFlip},     {"inv", pInvert},    {"out", pOutput},    {"mix", pMix},      {"keys", pNotes},
+                           // as other pages have them
+                           {"input", pInput},   {"output", pOutput}, {"amount", pFeedback}, {"feedback", pFeedback}, {"invert", pInvert},
+                           {"reverse", pReverse}, {"limiter", pLimiter}};
 struct Key
 {
     const char* name;
@@ -56,6 +59,22 @@ struct Key
 constexpr Key kKeys[] = {{"copy", ReEncode::kCopy},   {"paste", ReEncode::kPaste}, {"rnd", ReEncode::kRandom},   {"bits", ReEncode::kRandomBits},
                          {"clr", ReEncode::kClear},   {"undo", ReEncode::kUndo},   {"redo", ReEncode::kRedo},    {"bounce", ReEncode::kBounce},
                          {"wipe", ReEncode::kWipe}};
+// What is typed for a control. In a list only a name counts: "cycle 4" could be 4/1, 1/4 or the fourth.
+bool valueOf(uint32_t p, const char* text, double* v)
+{
+    if (! choiceText(p, 0))
+        return kParamTable[p].fromText(text, v);
+    if (p == pSync && ! strcasecmp(text, "free")) // as the panel has it
+        text = choiceText(p, kSyncOff);
+    const bool onOff = ! choiceText(p, 2);
+    for (int i = 0; const char* name = choiceText(p, i); ++i)
+        if (! strcasecmp(text, name) || (onOff && text[0] == '0' + i && ! text[1]))
+        {
+            *v = i;
+            return true;
+        }
+    return false;
+}
 constexpr char kWho[] = "no such command. type help";
 } // namespace
 
@@ -94,6 +113,7 @@ void Console::enter()
     const std::string line = typed_;
     typed_[0] = 0;
     ++revision_;
+    answered_ = 0;
     if (line.empty())
         return;
     if (history_.empty() || history_.back() != line)
@@ -150,38 +170,32 @@ void Console::show()
     const ReEncode::Moment m = plugin_.now();
     const double* const p = m.value;
     const int core = choice(p[iCore]);
-    char s[160], t[6][24];
-    std::snprintf(s, sizeof s, "core %s  %s %04x  %s %04x", coreName(core), opName(core, 0, choice(p[iOp1])),
-                  static_cast<unsigned>(choice(p[iHigh1]) << 8 | choice(p[iLow1])), opName(core, 1, choice(p[iOp2])),
-                  static_cast<unsigned>(choice(p[iHigh2]) << 8 | choice(p[iLow2])));
-    lower(s);
-    say(kAnswer, s);
+    const auto put = [&](std::string line) {
+        lower(&line[0]);
+        say(kAnswer, line.c_str());
+    };
+    const auto text = [&](InProgram k) {
+        char t[24];
+        kParamTable[kInProgram[k]].toText(p[k], t, sizeof t);
+        std::string word = t;
+        word.erase(std::remove(word.begin(), word.end(), ' '), word.end());
+        return word;
+    };
+    const auto one = [&](int slot) {
+        char word[8];
+        std::snprintf(word, sizeof word, " %04x", static_cast<unsigned>(choice(p[slot ? iHigh2 : iHigh1]) << 8 | choice(p[slot ? iLow2 : iLow1])) & 0xffffu);
+        return std::string("  ") + opName(core, slot, choice(p[slot ? iOp2 : iOp1])) + word;
+    };
+    put(std::string("core ") + coreName(core) + one(0) + one(1));
     if (p[iText] != 0.0)
     {
-        char text[kFormulaSize];
-        valuesToText(p + iText, text);
-        std::snprintf(s, sizeof s, "= %s", text);
-        say(kAnswer, s);
+        char formula[kFormulaSize];
+        valuesToText(p + iText, formula);
+        say(kAnswer, (std::string("= ") + formula).c_str());
     }
-    const auto text = [&](int i, InProgram k) {
-        kParamTable[kInProgram[k]].toText(p[k], t[i], sizeof t[i]);
-        for (char *from = t[i], *to = t[i];; ++from)
-            if (*from != ' ' && (*to++ = *from) == 0)
-                break;
-        return t[i];
-    };
-    if (choice(p[iSync]) == kSyncOff)
-        std::snprintf(s, sizeof s, "freq %s rev %s", text(0, iFreq), text(1, iReverse));
-    else
-        std::snprintf(s, sizeof s, "sync %s cycle %s rev %s", text(0, iSync), text(1, iCycle), text(2, iReverse));
-    lower(s);
-    say(kAnswer, s);
-    std::snprintf(s, sizeof s, "in %s limit %s filter %s place %s", text(0, iInput), text(1, iLimiter), text(2, iFilter), text(3, iPlace));
-    lower(s);
-    say(kAnswer, s);
-    std::snprintf(s, sizeof s, "fb %s flip %s inv %s out %s mix %s", text(0, iFeedback), text(1, iFlip), text(2, iInvert), text(3, iOutput), text(4, iMix));
-    lower(s);
-    say(kAnswer, s);
+    put((choice(p[iSync]) == kSyncOff ? "freq " + text(iFreq) : "sync " + text(iSync) + " cycle " + text(iCycle)) + " rev " + text(iReverse));
+    put("in " + text(iInput) + " limit " + text(iLimiter) + " filter " + text(iFilter) + " place " + text(iPlace));
+    put("fb " + text(iFeedback) + " flip " + text(iFlip) + " inv " + text(iInvert) + " out " + text(iOutput) + " mix " + text(iMix));
 }
 
 void Console::manual(const char* about)
@@ -204,7 +218,7 @@ void Console::manual(const char* about)
         }
     // An operator: of the core that is chosen, or of the first that has it.
     bool found = false;
-    for (int i = 0; i < kCores && ! found; ++i)
+    for (int i = 0; i <= kCores && ! found; ++i)
     {
         const int core = i == 0 ? plugin_.core() : i - 1;
         for (int slot = 0; slot < 2; ++slot)
@@ -252,9 +266,7 @@ bool Console::parameter(const char* name, const char* value)
             say(kAnswer, s);
             return true;
         }
-        if (n.param == pSync && ! strcasecmp(value, "free")) // as the panel has it
-            v = kSyncOff;
-        else if (! d.fromText(value, &v))
+        if (! valueOf(n.param, value, &v))
         {
             std::string s = "not a value for ";
             s += n.name;
@@ -362,7 +374,11 @@ void Console::run(const char* line)
     }
     if (is("show"))
         return show();
-    if (is("man"))
+    // MAN, MIX and REV are operators too. Four digits belong to an operator, and anything else to the word's other meaning.
+    int digits;
+    const bool instructs = words > 1 && std::strlen(word[1]) == 4 && hex(word[1], &digits) &&
+                           (opOf(plugin_.core(), 0, word[0]) >= 0 || opOf(plugin_.core(), 1, word[0]) >= 0);
+    if (is("man") && ! instructs)
         return manual(words > 1 ? word[1] : "");
     if (is("name"))
     {
@@ -375,9 +391,9 @@ void Console::run(const char* line)
     }
     if (is("core"))
     {
-        double core;
-        if (words == 2 && kParamTable[pCore].fromText(word[1], &core) && core >= 0.0 && core < kCores)
-            return plugin_.takeCore(choice(core));
+        for (int core = 0; words == 2 && core < kCores; ++core)
+            if (! strcasecmp(word[1], coreName(core)))
+                return plugin_.takeCore(core);
         return say(kWrong, "core and one of cpu bit seq tap rng pit vox usr");
     }
     if (is("reset"))
@@ -390,11 +406,29 @@ void Console::run(const char* line)
     {
         banks_ = bankNames();
         if (banks_.empty())
-            say(kAnswer, "no banks. they are .p8bank files in the folder Presets/re-encode of the stick");
-        for (size_t i = 0; i < banks_.size(); ++i)
+            return say(kAnswer, "no banks. they are .p8bank files in the folder Presets/re-encode of the stick");
+        // The page has eight lines, of which one is this command. With more names than fit another says so.
+        const size_t each = banks_.size() <= 7 ? 7 : 6;
+        const size_t pages = (banks_.size() + each - 1) / each;
+        size_t page = 1;
+        if (words > 1)
+        {
+            char* end = nullptr;
+            const long number = std::strtol(word[1], &end, 10);
+            if (*end || number < 1 || number > static_cast<long>(pages))
+                return say(kWrong, "there is no such page");
+            page = static_cast<size_t>(number);
+        }
+        for (size_t i = (page - 1) * each; i < std::min(banks_.size(), page * each); ++i)
         {
             char s[kColumns + 1];
             std::snprintf(s, sizeof s, "%zu %s", i + 1, banks_[i].c_str());
+            say(kAnswer, s);
+        }
+        if (pages > 1)
+        {
+            char s[kColumns + 1];
+            std::snprintf(s, sizeof s, "page %zu of %zu. ls %zu for the %s", page, pages, page < pages ? page + 1 : size_t{1}, page < pages ? "next" : "first");
             say(kAnswer, s);
         }
         return;
@@ -433,11 +467,13 @@ void Console::run(const char* line)
             return plugin_.press(k.action);
         }
 
+    if (! instructs && parameter(word[0], rest))
+        return;
+
     // Instructions: [1|2] operator operand, up to twice
     const int core = plugin_.core();
     const ReEncode::Moment here = plugin_.now();
     ReEncode::Moment m = here;
-    bool some = false;
     for (int i = 0; i < words;)
     {
         int slot = -1;
@@ -447,11 +483,7 @@ void Console::run(const char* line)
             slot = opOf(core, 0, word[i]) > 0 ? 0 : opOf(core, 1, word[i]) >= 0 ? 1 : 0;
         const int op = opOf(core, slot, word[i]);
         if (op < 0)
-        {
-            if (! some && parameter(word[0], rest))
-                return;
             return say(kWrong, kWho);
-        }
         ++i;
         if (i < words && opOf(core, 0, word[i]) < 0 && opOf(core, 1, word[i]) < 0)
         {
@@ -460,7 +492,6 @@ void Console::run(const char* line)
         }
         else
             m.value[slot ? iOp2 : iOp1] = op;
-        some = true;
     }
     if (! plugin_.change(here, m))
         return say(kWrong, "busy, try again");

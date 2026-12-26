@@ -220,6 +220,7 @@ ReEncodeScreen::Look ReEncodeScreen::look()
         l.clipOut = clipOut_ > 0;
         l.gain = static_cast<int16_t>(static_cast<int>((1.0f - std::min(1.0f, e.gain.load(std::memory_order_relaxed))) * (kMeter / 6) + 0.5f) * 6);
     }
+    falling_ = l.in > 0 || l.out > 0 || l.clipIn || l.clipOut;
     l.hertz = e.clock.load(std::memory_order_relaxed);
     if (l.hertz <= 0.0f && choice(l.v[pSync]) == kSyncOff)
         l.hertz = static_cast<float>(clockHertz(l.v[pFreq]));
@@ -313,6 +314,8 @@ uint32_t ReEncodeScreen::paint(Canvas& c, bool full, sixteen_screen_rect_t* dirt
     }
     shown_ = now;
     valid_ = true;
+    if (falling_ && ! plugin_.view().heard.load(std::memory_order_relaxed))
+        plugin_.screenChanged(); // the sound stops asking for pictures some time after its end
 
     auto out = [](const Rect& r) {
         return sixteen_screen_rect_t{static_cast<int16_t>(r.x), static_cast<int16_t>(r.y), static_cast<uint16_t>(r.w),
@@ -843,8 +846,11 @@ ReEncodeScreen::Target ReEncodeScreen::hit(int x, int y) const
     {
         const auto row = [&](int r, int n) {
             for (int i = 0; i < n; ++i)
-                if (near(optionOf(r, i, n)))
+            {
+                const Rect o = optionOf(r, i, n); // side by side, 4 px apart
+                if (Rect{o.x - 2, o.y - 4, o.w + 4, o.h + 8}.contains(x, y))
                     return i;
+            }
             return -1;
         };
         if (const int i = row(0, kSyncs); i >= 0)
@@ -1021,6 +1027,8 @@ void ReEncodeScreen::slide(const Target& t, int x, int phase)
         to = 0.0; // the middle is easy to find
     double v[kValues];
     plugin_.shown(v);
+    if (choice(v[pProgram]) != startProgram_) // another one came under the finger, and has its own value
+        return endDrag();
     plugin_.edit(v, static_cast<uint32_t>(t.param), to, g);
 }
 
@@ -1031,6 +1039,15 @@ void ReEncodeScreen::endDrag()
         plugin_.endScreenGesture(static_cast<uint32_t>(target_.param));
     dragging_ = down_ = false;
     target_ = {};
+}
+
+void ReEncodeScreen::startFrom(int x)
+{
+    double v[kValues];
+    plugin_.shown(v);
+    startX_ = x;
+    startValue_ = v[target_.param];
+    startProgram_ = choice(v[pProgram]);
 }
 
 bool ReEncodeScreen::touch(int32_t phase, int32_t x, int32_t y)
@@ -1051,10 +1068,7 @@ bool ReEncodeScreen::touch(int32_t phase, int32_t x, int32_t y)
             return true;
         }
         down_ = true;
-        startX_ = x;
-        double v[kValues];
-        plugin_.shown(v);
-        startValue_ = v[target_.param];
+        startFrom(x);
         if (target_.kind == T::kSlide)
         {
             dragging_ = true;
@@ -1068,7 +1082,7 @@ bool ReEncodeScreen::touch(int32_t phase, int32_t x, int32_t y)
     if (! dragging_ && std::abs(x - startX_) > 24)
     {
         dragging_ = true;
-        startX_ = x;
+        startFrom(x);
         slide(target_, x, SIXTEEN_TOUCH_DOWN);
     }
     if (dragging_)

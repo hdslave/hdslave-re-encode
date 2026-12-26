@@ -63,13 +63,18 @@ bool number(const char* text, double* out, const char** rest)
     *rest = end;
     return true;
 }
-bool hertz(const char* text, double* out)
+bool numberOf(const char* unit, const char* text, double* out) // which may be left out
 {
     const char* rest;
-    if (! number(text, out, &rest))
+    return number(text, out, &rest) && (*rest == 0 || ! strcasecmp(rest, unit));
+}
+bool hertz(const char* text, double* out)
+{
+    if (numberOf("Hz", text, out))
+        return true;
+    if (! numberOf("k", text, out) && ! numberOf("kHz", text, out))
         return false;
-    if (*rest == 'k' || *rest == 'K')
-        *out *= 1000.0;
+    *out *= 1000.0;
     return true;
 }
 void hertzText(char* out, uint32_t size, const char* before, double hz)
@@ -162,8 +167,7 @@ void levelToText(double v, char* out, uint32_t size)
 }
 bool levelFromText(const char* text, double* v)
 {
-    const char* rest;
-    if (! number(text, v, &rest))
+    if (! numberOf("dB", text, v))
         return false;
     *v = levelKnob(*v);
     return true;
@@ -194,8 +198,7 @@ bool filterFromText(const char* text, double* v)
 void partToText(double v, char* out, uint32_t size) { std::snprintf(out, size, "%.0f %%", v * 100.0); }
 bool partFromText(const char* text, double* v)
 {
-    const char* rest;
-    if (! number(text, v, &rest))
+    if (! numberOf("%", text, v))
         return false;
     *v /= 100.0;
     return true;

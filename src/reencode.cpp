@@ -71,6 +71,7 @@ ReEncode::ReEncode(const clap_host_t* host) : PluginBase(host, kDef)
     for (uint32_t i = 0; i < kValues; ++i)
         apply(i, value(i));
     coreTold_ = core();
+    made_ = true;
 }
 
 // ---- Parameters and programs ------------------------------------------------------------------------------------
@@ -90,7 +91,7 @@ void ReEncode::apply(uint32_t index, double value)
     case pProgram: changeProgram(choice); return;
     case pCore:
         c.core = choice;
-        if (host_->request_callback)
+        if (made_ && host_->request_callback) // not before the host has its plug-in
             host_->request_callback(host_); // onMain: the operators have other names
         break;
     case pOp1: c.one = choice; break;
@@ -178,7 +179,10 @@ void ReEncode::onAct(uint32_t what, void* with)
         auto* const fresh = static_cast<Memory*>(with);
         const uint32_t ticket = fresh->ticket;
         cancelBounce();
-        if (Memory* const old = engine_.exchange(fresh))
+        Memory* old = engine_.exchange(fresh);
+        if (! old) // never activated, so this is the main thread. The undo step waits for a memory: an empty one.
+            old = new (std::nothrow) Memory();
+        if (old)
             engine_.giveBack(old, ticket, true);
         changed_ = true;
         standing_ = false;
@@ -258,7 +262,8 @@ void ReEncode::onLoaded(Load& load)
         for (int k = 0; k < kProgramValues; ++k)
             bank_[i][k].store(bank.program[i][k], std::memory_order_relaxed);
     current_ = choiceOf(bank.value[pProgram]);
-    resetSeen_ = choiceOf(bank.value[pReset]);
+    if (! bank.step) // or a RESET just before a bank would get lost
+        resetSeen_ = choiceOf(bank.value[pReset]);
     if (bank.memory)
     {
         bank.old = engine_.exchange(bank.memory);
@@ -360,6 +365,7 @@ bool ReEncode::change(const Moment& here, const Moment& to)
 {
     if (! roomFor(kProgramValues)) // all of it, or nothing
         return false;
+    collect(); // the step of a bounce that has just ended comes first
     remember(here);
     put(here, to);
     return true;
@@ -367,6 +373,7 @@ bool ReEncode::change(const Moment& here, const Moment& to)
 
 void ReEncode::rename(const char* name)
 {
+    collect();
     const Moment here = now();
     remember(here);
     copyName(names_[here.program], name);
@@ -380,6 +387,7 @@ void ReEncode::edit(const double* shown, uint32_t index, double value, Gesture g
     const bool begins = gesture == Gesture::Begin || gesture == Gesture::Single;
     if (inProgram(index) >= 0 && (begins || program != turned_)) // another program may have come under the finger
     {
+        collect(); // as in change()
         Moment before;
         before.program = turned_ = program;
         for (int k = 0; k < kProgramValues; ++k)
@@ -420,6 +428,9 @@ ReEncode::Step& ReEncode::remember(const Moment& before)
 bool ReEncode::waiting() const
 {
     const auto open = [](const Step& s) { return s.ticket != 0 && ! s.memory; };
+    // Or for a project's memory to be taken, which another load would take the place of
+    if (const auto* bank = static_cast<const Bank*>(untaken()); bank && bank->memory)
+        return true;
     return std::any_of(undo_.begin(), undo_.end(), open) || std::any_of(redo_.begin(), redo_.end(), open);
 }
 
@@ -507,7 +518,8 @@ void ReEncode::goBack(bool undo, const Moment& now)
     {
         // What came after it belongs to programs that are gone now.
         from.erase(from.begin() + i, from.end());
-        to.clear();
+        if (undo) // the steps before the bank stay
+            to.clear();
         here.program = -1;
         here.all = everything();
         to.push_back(std::move(here));
@@ -1218,6 +1230,7 @@ bool ReEncode::loadPreset(const char* key)
         return fail("no such preset");
     if (active_ && ! roomFor(1))
         return fail("the plug-in is busy");
+    collect();
     State s;
     read(s);
     Moment before;

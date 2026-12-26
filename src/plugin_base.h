@@ -270,6 +270,9 @@ class PluginBase
         PluginBase& p_;
     };
 
+    // [main] What bring() brought, until the sound has it.
+    const Load* untaken() const { return brought_.load(std::memory_order_acquire); }
+
   private:
     std::atomic<uint32_t> turn_{0};
     int changing_ = 0; // [audio] turns within turns

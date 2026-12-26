@@ -125,6 +125,7 @@ class ReEncodeScreen
     Target hit(int x, int y) const;
     Target hitBar(int x) const;
     void act(const Target& t);
+    void startFrom(int x); // a knob that is dragged
     void slide(const Target& t, int x, int phase);
     void edit(const double* shown, int param, double value); // one step for undo
     void endDrag();
@@ -148,12 +149,14 @@ class ReEncodeScreen
     bool keys_ = true;
     float in_ = 0.0f, out_ = 0.0f; // the meters fall slowly
     int clipIn_ = 0, clipOut_ = 0; // pictures left for which the clip lamps stay on
+    bool falling_ = false;           // meters or lamps are lit
 
     // The finger
     Target target_;
     bool down_ = false, dragging_ = false;
     int startX_ = 0;
     double startValue_ = 0.0;
+    int startProgram_ = 0;
 };
 
 } // namespace reencode

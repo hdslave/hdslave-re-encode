@@ -156,6 +156,7 @@ class ReEncode final : public PluginBase
     void bringAll(const BankFile& bank);
     std::unique_ptr<BankFile> everything() const;
     void playMemory(std::unique_ptr<Memory> memory, Step& before, bool protect);
+    bool made_ = false; // the constructor is done
     bool waiting() const; // for a memory to come back
     void tellNames();
     void cancelBounce();

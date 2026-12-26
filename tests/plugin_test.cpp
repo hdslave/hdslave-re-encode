@@ -944,7 +944,7 @@ void testCrossings()
             p.screen->on_close(p.p);
         }
     {
-        // A finger that goes on while another program comes: what it turns can be undone in both.
+        // A finger that goes on while another program comes: it turned a value of the one before, so its drag is over.
         Plugin p;
         p.activate();
         p.run(640, music);
@@ -959,7 +959,9 @@ void testCrossings()
         p.screen->touch(p.p, SIXTEEN_TOUCH_UP, 190, 80);
         p.run(64, music);
         Saved s = opened(p, p.save());
-        check(s.programs[3] != factory[3] && s.programs[9] != factory[9], "a finger edits the program that is shown");
+        check(s.programs[3] != factory[3] && s.programs[9] == factory[9] && ! p.gestureFault, "a finger edits the program that it began in");
+        for (const auto& [id, n] : p.open)
+            check(n == 0, "a drag that another program ended goes on for the host");
         for (const int program : {9, 3})
         {
             p.set("Program", program);
@@ -1851,6 +1853,80 @@ void testPanel()
     q.screen->on_close(q.p); // under the finger
     settle();
     check(q.value("Mix") > mix + 0.1 && q.open[q.id("Mix")] == 0, "a drag turns a knob, and ends with the page");
+    // Another program comes under the finger: the drag ends, and the program keeps its own value.
+    {
+        Plugin d;
+        d.activate();
+        d.screen->on_open(d.p, kW, kH);
+        openPage(d, 2);
+        for (const bool moving : {false, true})
+        {
+            d.set("Program", 0);
+            d.run(256, {});
+            d.screen->touch(d.p, SIXTEEN_TOUCH_DOWN, 700, 96);
+            if (moving)
+                d.screen->touch(d.p, SIXTEEN_TOUCH_MOVE, 730, 96);
+            d.run(256, {});
+            d.set("Program", 22);
+            d.run(256, {});
+            const double own = d.value("Mix"), first = opened(d, d.save()).programs[0][kShared - 1];
+            check(! near(own, first, 0.05), "two programs with another mix");
+            d.screen->touch(d.p, SIXTEEN_TOUCH_MOVE, moving ? 760 : 726, 96);
+            d.screen->touch(d.p, SIXTEEN_TOUCH_UP, moving ? 760 : 727, 96);
+            d.run(256, {});
+            check(near(d.value("Mix"), own, 0.01), "a program that comes under the finger keeps its mix: " + text(d.value("Mix")) + " for " + text(own));
+            check(d.open[d.id("Mix")] == 0 && ! d.gestureFault, "and the drag has ended");
+        }
+        // Side by side on CLOCK: each cell counts up to its edge.
+        openPage(d, 1);
+        for (int i = 0; i < 4; ++i)
+            for (const int x : {96 + i * 170, 96 + i * 170 + 1, 96 + i * 170 + 165})
+            {
+                tap(d, x, 88);
+                d.run(256, {});
+                check(d.value("Sync") == i, "SYNC at " + std::to_string(x) + " is " + text(d.value("Sync")));
+            }
+        // The meters come down after the sound has ended, however slowly the host draws.
+        openPage(d, 2);
+        d.set("Feedback", 0.0);
+        d.set("Input", 1.0);
+        Picture still, now;
+        const auto draw = [&](Picture& to, bool all) {
+            auto s = to.surface();
+            d.screen->render(d.p, &s, all, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+        };
+        d.run(44100, {});
+        for (int i = 0; i < 90; ++i)
+            draw(still, i == 0);
+        d.host.redraws = 0;
+        draw(now, true);
+        int drawn = 0;
+        const auto frames = [&](int n, const Source& s) {
+            for (int i = 0; i < n; ++i)
+            {
+                d.run(6615, s); // 150 ms
+                if (d.host.redraws.exchange(0))
+                    draw(now, false), ++drawn;
+            }
+        };
+        frames(10, music);
+        const auto meters = [&] { // what the page itself has, below the strip of the memory
+            size_t other = 0;
+            for (int y = 64; y < 200; ++y)
+                for (int x = 0; x < kW; ++x)
+                {
+                    const size_t at = static_cast<size_t>((y + Picture::kGuard) * Picture::kStride + x);
+                    other += now.px[at] != still.px[at];
+                }
+            return other;
+        };
+        check(meters() > 100, "the meters show the sound");
+        drawn = 0;
+        frames(120, {});
+        check(meters() == 0, "the meters are down after the sound: " + std::to_string(meters()) + " pixels");
+        check(drawn > 20 && drawn < 100 && d.host.redraws == 0, "and then the pictures end: " + std::to_string(drawn));
+        d.screen->on_close(d.p);
+    }
     // Undo, redo, copy, paste, clear and random
     q.screen->on_open(q.p, kW, kH);
     openPage(q, kBankTab);
@@ -1978,6 +2054,11 @@ void testConsole()
         p.run(128, music);
     };
     const auto is = [&](const char* name, double v, const char* what) { check(near(p.value(name), v, 1e-3), std::string(what) + ": " + name + " is " + text(p.value(name))); };
+    const auto shown = [&](const char* name) {
+        char s[64] = "";
+        p.params->value_to_text(p.p, p.id(name), p.value(name), s, sizeof s);
+        return std::string(s);
+    };
     const auto start = opened(p, p.save());
     line("core bit");
     is("Core", 1, "core bit");
@@ -2003,6 +2084,69 @@ void testConsole()
     is("Write Protect", 1, "protect on");
     line("protect off");
     is("Write Protect", 0, "protect off");
+    // Every name that a page uses, and units
+    line("input 6");
+    check(shown("Input") == "+6.0 dB", "input: " + shown("Input"));
+    line("in 0 db");
+    is("Input", 0, "in 0 db");
+    line("output -6db");
+    check(shown("Output") == "-6.0 dB", "output: " + shown("Output"));
+    line("out 0");
+    line("amount 40%");
+    is("Feedback", 0.4, "amount 40%");
+    line("feedback 25");
+    is("Feedback", 0.25, "feedback 25");
+    for (const char* name : {"limiter", "invert", "reverse"})
+    {
+        const char* const of = name[0] == 'l' ? "Limiter" : name[0] == 'i' ? "Invert" : "Reverse";
+        const double old = p.value(of);
+        line((std::string(name) + (old > 0.5 ? " off" : " on")).c_str());
+        is(of, 1.0 - old, name);
+        line((std::string(name) + (old > 0.5 ? " 1" : " 0")).c_str());
+        is(of, old, name);
+    }
+    line("freq 22.05 khz");
+    check(shown("Freq") == "22.1 kHz" || shown("Freq") == "22.0 kHz", "freq in kHz: " + shown("Freq"));
+    line("freq 44.1k");
+    is("Freq", 0.5, "freq 44.1k");
+    // MIX and REV are operators of a core too, and MAN is a command.
+    line("core vox");
+    const double mouth = p.value("1 High"), buzz = p.value("Operator 2"), steps = p.value("2 High");
+    line("mix 37");
+    is("Mix", 0.37, "mix 37 with the voice"), is("Operator 2", buzz, "mix 37 with the voice"), is("2 High", steps, "mix 37 with the voice");
+    line("mix a514");
+    is("Mix", 0.37, "mix a514 with the voice"), is("Operator 2", 2, "mix a514 with the voice"), is("2 High", 0xa5, "mix a514 with the voice");
+    line("1 nop");
+    line("man 2468");
+    is("Operator 1", 1, "man 2468 with the voice"), is("1 High", 0x24, "man 2468 with the voice");
+    check(mouth != 0x24, "another mouth");
+    line("core pit");
+    const double second = p.value("Operator 2");
+    line("rev on");
+    is("Reverse", 1, "rev on with the shifter"), is("Operator 2", second, "rev on with the shifter");
+    line("rev off");
+    line("rev 1a00");
+    is("Operator 2", 2, "rev 1a00 with the shifter"), is("Reverse", 0, "rev 1a00 with the shifter");
+    line("core cpu");
+    line("sub f0e8");
+    line("mix 40");
+    // One operator is explained in one line, so the keys stay: what is typed next arrives.
+    const auto on = [&](const char* s) {
+        for (; *s; ++s)
+            letter(p, *s);
+        p.run(128, music);
+    };
+    line("man adr");
+    on("mix 41\n");
+    is("Mix", 0.41, "after man adr");
+    // A long answer takes the keys' place until a tap has them back, and return alone leaves them there.
+    line("help");
+    on("mix 42\n");
+    is("Mix", 0.41, "after help");
+    tap(p, 300, 60);
+    on("\n");
+    on("mix 40\n");
+    is("Mix", 0.4, "after help, a tap and return");
     line("name my sound");
     check(opened(p, p.save()).names[0] == "my sound", "name: " + opened(p, p.save()).names[0]);
     const auto made = opened(p, p.save());
@@ -2018,7 +2162,8 @@ void testConsole()
     // What is wrong changes nothing.
     const auto before = p.save();
     for (const char* wrong : {"hello", "and 12345", "and xyz", "mix loud", "core none", "core", "go d9", "= t*(", "= q", "=", "load nothing", "1", "2 2", "man", "ls", "help", "show",
-                              "man seq", "man tap", "and 12 or 34 56", "copy copy"})
+                              "man seq", "man tap", "and 12 or 34 56", "copy copy", "core 7.5", "core 3", "core -0.2", "cycle 4", "cycle 9", "sync 3", "keys 9", "keys 2", "place 7",
+                              "limit 2", "mix 55x", "mix 55 db", "fb 60 bc", "freq 6000 q", "in 3 %", "man adr", "man gen", "ls 2", "ls x"})
     {
         line(wrong);
         check(p.save() == before, std::string("a line that is wrong, or only asks, changes nothing: ") + wrong);
@@ -2334,6 +2479,172 @@ void testBounce()
 // Bank files, found in the player's folder beside the one with the plug-ins. These here are the test's own.
 const clap_plugin_entry_t* gEntry = nullptr;
 std::string gPath;
+// Undo steps, banks, bounces and projects that come close together.
+void testSteps()
+{
+    const auto settle = [](Plugin& p, const Source& source = music) {
+        p.run(640, source);
+        p.p->on_main_thread(p.p);
+    };
+    const auto empty = [](const std::vector<uint8_t>& memory) { return std::all_of(memory.begin(), memory.end(), [](uint8_t b) { return b == 0; }); };
+    {
+        // The factory may not call the host.
+        Host h;
+        const clap_plugin_t* const p = gFactory->create_plugin(gFactory, &h.host, gId);
+        check(h.callbacks == 0 && h.flushes == 0 && h.wakes == 0, "create_plugin calls the host");
+        p->init(p);
+        p->destroy(p);
+    }
+    for (const bool early : {false, true})
+    {
+        // WIPE on a page that opens before the plug-in is active, and the steps after it
+        const std::string name = early ? "wiped before it was active: " : "wiped: ";
+        Plugin p;
+        if (! early)
+            p.activate();
+        p.screen->on_open(p.p, kW, kH);
+        openPage(p, kTtyTab);
+        typeLine(p, "wipe");
+        p.p->on_main_thread(p.p);
+        if (early)
+            p.activate();
+        settle(p);
+        openPage(p, kCodeTab);
+        const double was = p.value("2 Low");
+        bitCell(p, 1, 15);
+        settle(p);
+        const double edited = p.value("2 Low");
+        barKey(p, kUndoKey);
+        settle(p);
+        check(edited != was && p.value("2 Low") == was, name + "undo");
+        barKey(p, kUndoKey);
+        settle(p);
+        openPage(p, kTtyTab);
+        typeLine(p, "wipe");
+        settle(p);
+        check(p.run(6400, music).finite(), name + "and once more");
+        p.screen->on_close(p.p);
+    }
+    for (int way = 0; way < 2; ++way)
+    {
+        // What RESET, or the host's reset, has emptied stays empty after WIPE and UNDO, as it is saved.
+        const std::string name = way ? "RESET with MIX at 0: " : "the host's reset: ";
+        Plugin p;
+        p.playing = false;
+        p.activate();
+        p.set("Sync", 0);
+        p.set("Freq", 0.5);
+        p.set("Feedback", 0.0);
+        p.set("Filter Place", 0);
+        p.set("Mix", way ? 0.0 : 1.0);
+        p.run(65536 + 6400, music);
+        if (way)
+        {
+            p.run(22050, {});
+            p.set("Reset", 1);
+        }
+        else
+            p.p->reset(p.p);
+        p.run(6400, {});
+        p.set("Write Protect", 1);
+        p.set("Mix", 1.0);
+        p.screen->on_open(p.p, kW, kH);
+        openPage(p, kTtyTab);
+        for (const char* line : {"wipe", "undo"})
+        {
+            typeLine(p, line);
+            settle(p, {});
+        }
+        const double left = p.run(65536 * 2, {}).peak();
+        check(empty(opened(p, p.save()).memory) && left == 0.0, name + "it comes back at " + text(left));
+        p.screen->on_close(p.p);
+    }
+    {
+        // An edit just after a bounce has ended, before the main thread has heard of that
+        for (const bool late : {false, true})
+        {
+            Plugin p;
+            p.playing = false;
+            p.activate();
+            p.set("Program", 16);
+            p.set("Sync", 0);
+            p.set("Freq", 0.5);
+            p.run(65536 + 640, music);
+            p.p->on_main_thread(p.p);
+            p.screen->on_open(p.p, kW, kH);
+            openPage(p, kCodeTab);
+            const auto before = sound(p);
+            barKey(p, kBounceKey);
+            p.run(65536 + 1280, music);
+            if (! late)
+                p.p->on_main_thread(p.p);
+            const auto bounced = sound(p);
+            bitCell(p, 1, 15);
+            p.run(64, music);
+            p.p->on_main_thread(p.p);
+            barKey(p, kUndoKey);
+            settle(p);
+            const bool one = sound(p) == bounced;
+            barKey(p, kUndoKey);
+            settle(p);
+            check(bounced != before && one && sound(p) == before && p.value("Write Protect") == 0.0, std::string("an edit after a bounce, ") + (late ? "at once" : "later") + ": undo goes back in order");
+            p.screen->on_close(p.p);
+        }
+    }
+    {
+        // What the host reads just after a load, and what a block that ran meanwhile has changed
+        Plugin other;
+        other.set("Program", 3);
+        other.set("Freq", 0.123);
+        other.set("Mix", 0.9);
+        const auto project = other.save();
+        Plugin p;
+        p.activate();
+        p.run(640, music);
+        p.out.clear();
+        std::map<std::string, double> host;
+        const auto hear = [&] {
+            for (const Event& e : p.out)
+                for (const char* n : kInPrograms)
+                    if (e.header.type == CLAP_EVENT_PARAM_VALUE && e.param.param_id == p.id(n))
+                        host[n] = e.param.value;
+            p.out.clear();
+        };
+        p.amid = [&] { p.load(project); };
+        p.run(64, music, {setParam(10, p.id("Program"), 20)});
+        for (const char* n : kInPrograms)
+            host[n] = p.value(n);
+        hear();
+        for (int i = 0; i < 10; ++i)
+        {
+            settle(p);
+            hear();
+        }
+        int wrong = 0;
+        for (const char* n : kInPrograms)
+            wrong += host[n] != p.value(n);
+        check(wrong == 0, "after a load amid a block the host is wrong about " + std::to_string(wrong) + " parameters");
+    }
+    {
+        // More steps than the queue holds, for a host that asks for nothing until much later
+        Plugin p;
+        p.screen->on_open(p.p, kW, kH);
+        const auto list = presetList();
+        for (int i = 0; i < 600; ++i)
+            p.preset(list[static_cast<size_t>(i % 30)].key.c_str());
+        p.activate();
+        p.out.clear();
+        settle(p);
+        check(p.out.size() < 600 && p.gestureFault == 0, std::to_string(p.out.size()) + " events at once after 600 presets");
+        openPage(p, kCodeTab);
+        const double was = p.value("2 Low");
+        bitCell(p, 1, 15);
+        settle(p);
+        check(p.value("2 Low") != was, "and the panel works");
+        p.screen->on_close(p.p);
+    }
+}
+
 void testBanks()
 {
     const char* const temp = std::getenv("TMPDIR");
@@ -2398,6 +2709,116 @@ void testBanks()
     }
     const std::string file = at + "/Plugins/re-encode.clap";
     gEntry->init(file.c_str());
+    {
+        // The steps before a bank stay when it is taken back and brought again.
+        Plugin p;
+        p.activate();
+        p.screen->on_open(p.p, kW, kH);
+        const auto step = [&](const char* line) {
+            openPage(p, kTtyTab);
+            typeLine(p, line);
+            p.run(640, music);
+            p.p->on_main_thread(p.p);
+        };
+        openPage(p, kCodeTab);
+        const auto before = p.save();
+        bitCell(p, 1, 15);
+        p.run(640, music);
+        const auto edited = p.save();
+        step("load mine");
+        const auto bank = p.save();
+        step("undo");
+        check(p.save() == edited, "undo of a bank");
+        step("redo");
+        check(p.save() == bank, "redo of a bank");
+        step("undo");
+        check(p.save() == edited, "undo of a bank once more");
+        step("undo");
+        check(p.save() == before, "and the step before it");
+        step("redo");
+        step("redo");
+        check(p.save() == bank, "and forward again");
+        p.screen->on_close(p.p);
+    }
+    {
+        // A bank before the sound has taken a project's recording, or a RESET
+        Plugin a;
+        a.playing = false;
+        a.activate();
+        a.set("Sync", 0);
+        a.set("Freq", 0.5);
+        a.run(65536 + 640, music);
+        a.set("Write Protect", 1);
+        a.run(640, {});
+        const auto project = a.save();
+        const auto recorded = opened(a, project).memory;
+        Plugin p;
+        p.activate();
+        p.run(640, {});
+        p.screen->on_open(p.p, kW, kH);
+        openPage(p, kTtyTab);
+        check(p.load(project), "loads");
+        typeLine(p, "load mine");
+        p.run(640, {});
+        p.p->on_main_thread(p.p);
+        check(opened(p, p.save()).memory == recorded, "a bank just after a project loses its recording");
+        typeLine(p, "load mine");
+        p.run(640, {});
+        const Saved s = opened(p, p.save());
+        check(s.names[13] == "Own Test" && s.memory == recorded, "a moment later it is loaded, beside the recording");
+        p.screen->on_close(p.p);
+        for (const bool ran : {true, false})
+        {
+            Plugin q;
+            q.playing = false;
+            q.activate();
+            q.set("Sync", 0);
+            q.set("Freq", 0.5);
+            q.run(65536 + 640, music);
+            q.screen->on_open(q.p, kW, kH);
+            openPage(q, kTtyTab);
+            typeLine(q, "reset");
+            if (ran)
+                q.run(64, {});
+            typeLine(q, "load mine");
+            q.set("Write Protect", 1);
+            q.run(640, {});
+            const auto memory = opened(q, q.save()).memory;
+            check(std::all_of(memory.begin(), memory.end(), [](uint8_t b) { return b == 0; }), std::string("RESET, then a bank") + (ran ? " a block later" : " at once"));
+            q.screen->on_close(q.p);
+        }
+    }
+    {
+        // As many files as there are pages for: ls finds every one, in the order of their names.
+        for (int i = 0; i < 17; ++i)
+            write("bank " + std::string(1, static_cast<char>('a' + i)) + ".p8bank", good);
+        Plugin p;
+        p.activate();
+        p.screen->on_open(p.p, kW, kH);
+        openPage(p, kTtyTab);
+        std::set<uint64_t> pages;
+        for (const char* line : {"ls", "ls 2", "ls 3", "ls 4", "ls 9", "ls 0", "ls x"})
+        {
+            typeLine(p, "help");
+            typeLine(p, line);
+            Picture pic;
+            auto surface = pic.surface();
+            sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
+            p.screen->render(p.p, &surface, true, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+            uint64_t h = 1469598103934665603u;
+            for (int y = 26; y < 90; ++y)
+                for (int x = 0; x < kW; ++x)
+                    h = (h ^ *pic.at(x, y)) * 1099511628211u;
+            pages.insert(h);
+        }
+        check(pages.size() >= 4, "ls shows " + std::to_string(pages.size()) + " pages of 21 files");
+        typeLine(p, "load bank q");
+        p.run(64, music);
+        check(opened(p, p.save()).names[13] == "Own Test", "the last of many banks");
+        p.screen->on_close(p.p);
+        for (int i = 0; i < 17; ++i)
+            std::remove((at + "/Presets/re-encode/bank " + std::string(1, static_cast<char>('a' + i)) + ".p8bank").c_str());
+    }
     {
         Plugin p;
         p.activate();
@@ -2897,6 +3318,7 @@ int main(int argc, char** argv)
                                                                  {"formulas", testFormulas},
                                                                  {"bounce", testBounce},
                                                                  {"banks", testBanks},
+                                                                 {"steps", testSteps},
                                                                  {"midi programs", testMidiPrograms},
                                                                  {"host calls", testHostCalls},
                                                                  {"song", testSong},
