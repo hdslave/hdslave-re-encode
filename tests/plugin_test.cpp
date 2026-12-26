@@ -14,6 +14,18 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+// A sanitizer keeps freed memory for a while. GCC and Clang say in different ways that one is on.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define REENCODE_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define REENCODE_SANITIZED 1
+#endif
+#endif
+#ifndef REENCODE_SANITIZED
+#define REENCODE_SANITIZED 0
+#endif
+
 namespace
 {
 // A test that hangs has failed.
@@ -1278,7 +1290,7 @@ void testCrossings()
         }
         check(least[1] < least[0] + 5.0, "protected by an event it is saved as fast: " + text(least[1]) + " ms, by a flush " + text(least[0]) + " ms");
     }
-#if ! defined(__SANITIZE_ADDRESS__) && ! defined(__SANITIZE_THREAD__)
+#if ! REENCODE_SANITIZED
     {
         // Every load brings a memory of a quarter of a megabyte. The old ones go.
         Plugin p;
