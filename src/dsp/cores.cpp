@@ -15,15 +15,13 @@ namespace
 {
 constexpr float kPart32 = 1.0f / 4294967296.0f;
 
-// A sine from a phase of 32 bits, right to about 0.1 %.
-REENCODE_INLINE float sine(uint32_t phase)
+// Four sines from phases of 32 bits, right to about 0.1 %.
+REENCODE_INLINE F4 sines(U4 phases)
 {
-    const float x = static_cast<float>(static_cast<int32_t>(phase)) * (2.0f * kPart32);
-    const float y = 4.0f * x * (1.0f - absOf(x));
-    return y * (0.775f + 0.225f * absOf(y));
+    const F4 x = part31(phases);
+    const F4 y = splat(4.0f) * x * (splat(1.0f) - vabs(x));
+    return y * plusTimes(splat(0.775f), splat(0.225f), vabs(y));
 }
-// Back to twelve bits as an overflow leaves them.
-REENCODE_INLINE int32_t wrapped(int32_t v) { return ((v + 2048) & 0xfff) - 2048; }
 
 constexpr float kRoots[17] = {0.0f,        1.0f,        0.70710678f, 0.57735027f, 0.5f,        0.44721360f, 0.40824829f, 0.37796447f, 0.35355339f,
                               0.33333333f, 0.31622777f, 0.30151134f, 0.28867513f, 0.27735010f, 0.26726124f, 0.25819889f, 0.25f};
@@ -72,81 +70,134 @@ struct Engine::Cores
 
     // ---- BIT --------------------------------------------------------------------------------------------------------
     // The word of a sample: the sign as bit 11, and how large it is below. Silence stays silence, whatever the bits say.
-    struct Bit
+#if REENCODE_NEON
+    // Both sides at once
+    struct Word
+    {
+        uint32x2_t v;
+    };
+    static REENCODE_INLINE uint32x2_t dup(uint32_t x) { return vdup_n_u32(x); }
+    static REENCODE_INLINE Word sampleOf(const uint32_t* m, uint32_t left, uint32_t right) { return {vreinterpret_u32_s32(frameAt(m, left, right))}; }
+    static REENCODE_INLINE Word sides(uint32_t left, uint32_t right) { return {vset_lane_u32(right, dup(left), 1)}; }
+    static REENCODE_INLINE Word same(uint32_t x) { return {dup(x)}; }
+    static REENCODE_INLINE Word bothOf(Word a, Word b) { return {vand_u32(a.v, b.v)}; }
+    static REENCODE_INLINE Word anyOf(Word a, Word b) { return {vorr_u32(a.v, b.v)}; }
+    static REENCODE_INLINE Word oneOf(Word a, Word b) { return {veor_u32(a.v, b.v)}; }
+    static REENCODE_INLINE Word minusWord(Word a, Word b) { return {vsub_u32(a.v, b.v)}; }
+    static REENCODE_INLINE Word toWord(Word x)
+    {
+        const int32x2_t v = vreinterpret_s32_u32(x.v);
+        return {vorr_u32(vand_u32(vshr_n_u32(x.v, 20), dup(0x800)), vreinterpret_u32_s32(vmin_s32(vabs_s32(v), vdup_n_s32(2047))))};
+    }
+    static REENCODE_INLINE Word toSample(Word w)
+    {
+        const uint32x2_t below = vtst_u32(w.v, dup(0x800));
+        return {vsub_u32(veor_u32(vand_u32(w.v, dup(0x7ff)), below), below)};
+    }
+    // Back to twelve bits as an overflow leaves them.
+    static REENCODE_INLINE Word wrapped(Word x) { return {vreinterpret_u32_s32(vshr_n_s32(vreinterpret_s32_u32(vshl_n_u32(x.v, 20)), 20))}; }
+    static REENCODE_INLINE Word by256(Word x, int32_t factor) { return {vreinterpret_u32_s32(vshr_n_s32(vmul_n_s32(vreinterpret_s32_u32(x.v), factor), 8))}; }
+    static REENCODE_INLINE Word unlessSilent(Word w, Word x) { return {vand_u32(w.v, vtst_u32(x.v, x.v))}; }
+    static REENCODE_INLINE uint32_t leftOf(Word w) { return vget_lane_u32(w.v, 0); }
+    static REENCODE_INLINE Pair soundOf(Word x) { return played(vreinterpret_s32_u32(x.v)); }
+#else
+    struct Word
+    {
+        uint32_t l, r;
+    };
+    template <class F> static REENCODE_INLINE Word each(Word a, F f) { return {f(a.l), f(a.r)}; }
+    static REENCODE_INLINE Word sampleOf(const uint32_t* m, uint32_t left, uint32_t right) { return {static_cast<uint32_t>(sideOf(m[left], 0)), static_cast<uint32_t>(sideOf(m[right], 1))}; }
+    static REENCODE_INLINE Word sides(uint32_t left, uint32_t right) { return {left, right}; }
+    static REENCODE_INLINE Word same(uint32_t x) { return {x, x}; }
+    static REENCODE_INLINE Word bothOf(Word a, Word b) { return {a.l & b.l, a.r & b.r}; }
+    static REENCODE_INLINE Word anyOf(Word a, Word b) { return {a.l | b.l, a.r | b.r}; }
+    static REENCODE_INLINE Word oneOf(Word a, Word b) { return {a.l ^ b.l, a.r ^ b.r}; }
+    static REENCODE_INLINE Word minusWord(Word a, Word b) { return {a.l - b.l, a.r - b.r}; }
+    static REENCODE_INLINE Word toWord(Word w)
+    {
+        return each(w, [](uint32_t v) {
+            const auto x = static_cast<int32_t>(v);
+            const int32_t size = x < 0 ? -x : x;
+            return static_cast<uint32_t>(size > 2047 ? 2047 : size) | (x < 0 ? 0x800u : 0u);
+        });
+    }
+    static REENCODE_INLINE Word toSample(Word w)
+    {
+        return each(w, [](uint32_t v) { return v & 0x800 ? 0u - (v & 0x7ff) : v & 0x7ff; });
+    }
+    static REENCODE_INLINE Word wrapped(Word w)
+    {
+        return each(w, [](uint32_t v) { return ((v + 2048) & 0xfff) - 2048; });
+    }
+    static REENCODE_INLINE Word by256(Word w, int32_t factor)
+    {
+        return each(w, [factor](uint32_t v) { return static_cast<uint32_t>((static_cast<int32_t>(v) * factor) >> 8); });
+    }
+    static REENCODE_INLINE Word unlessSilent(Word w, Word x) { return {x.l ? w.l : 0, x.r ? w.r : 0}; }
+    static REENCODE_INLINE uint32_t leftOf(Word w) { return w.l; }
+    static REENCODE_INLINE Pair soundOf(Word w)
+    {
+        return times(pairOf(static_cast<float>(static_cast<int32_t>(w.l)), static_cast<float>(static_cast<int32_t>(w.r))), 1.0f / kFullScale);
+    }
+#endif
+    template <int one, int two> struct Bit
     {
         static constexpr bool kSparse = false;
         Engine& e;
         const uint32_t* const m;
-        const int one, two;
-        const uint32_t first, second;
-        uint32_t left = 0, right = 0, after[2] = {};
+        const uint32_t first, second, awayLeft, awayRight;
+        uint32_t left = 0, right = 0;
+        Word heard = same(0), after1 = same(0), after2 = same(0); // the last sample, and what the lamps show
 
         Bit(Engine& engine, const uint32_t* memory, uint32_t)
-            : e(engine), m(memory), one(engine.controls.one), two(engine.controls.two), first(engine.words_[0] & 0xfff), second(engine.words_[1] & 0xfff)
+            : e(engine), m(memory), first(e.words_[0] & 0xfff), second(e.words_[1] & 0xfff), awayLeft(e.away_[0]), awayRight(e.away_[1])
         {
         }
-        static REENCODE_INLINE uint32_t toWord(int32_t x)
+        template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
         {
-            const int32_t size = x < 0 ? -x : x;
-            return static_cast<uint32_t>(size > 2047 ? 2047 : size) | (x < 0 ? 0x800u : 0u);
-        }
-        static REENCODE_INLINE int32_t toSample(uint32_t w)
-        {
-            const auto size = static_cast<int32_t>(w & 0x7ff);
-            return w & 0x800 ? -size : size;
-        }
-        REENCODE_INLINE int32_t work(int32_t x, uint32_t at, uint32_t random, uint32_t* lamps) const
-        {
-            if (x == 0)
-                return 0;
-            uint32_t w;
-            if (one == kMul)
-                w = toWord(wrapped((x * static_cast<int32_t>(first)) >> 8));
-            else
+            left = usual ? (at - awayLeft) & 0xffff : behind(e, at, awayLeft);
+            right = usual ? (at - awayRight) & 0xffff : behind(e, at, awayRight);
+            REENCODE_FRESH(e, left, right);
+            const Word x = sampleOf(m, left, right);
+            Word w = toWord(one == kMul ? wrapped(by256(x, static_cast<int32_t>(first))) : x);
+            if (one == kAnd)
+                w = bothOf(w, same(~first));
+            else if (one == kOsc)
             {
-                w = toWord(x);
-                if (one == kAnd)
-                    w &= ~first;
-                else if (one == kOsc)
-                    w &= ~e.bitMask_;
-                else if (one == kRnd)
-                    w ^= random & first;
+                if (at >> 12 != e.stepOf_) // the marked bits go one place to the left with each sixteenth
+                {
+                    e.stepOf_ = at >> 12;
+                    const uint32_t by = e.stepOf_ % 12;
+                    e.bitMask_ = (first << by | first >> (12 - by)) & 0xfff;
+                }
+                w = bothOf(w, same(~e.bitMask_));
             }
-            lamps[0] = w;
+            else if (one == kRnd)
+            {
+                const uint32_t random = hash(e.cycle_ << 16 | at);
+                w = oneOf(w, bothOf(sides(random, random >> 16), same(first)));
+            }
+            after1 = w;
             if (two == kOr)
-                w |= second;
+                w = anyOf(w, same(second));
             else if (two == kXor)
-                w ^= second;
+                w = oneOf(w, same(second));
             else if (two == kMsk)
             {
                 if (second >> (11 - (at >> 13)) & 1)
                 {
                     const uint32_t kept = second & 15;
-                    w &= kept >= 11 ? 0xfffu : ~((1u << (11 - kept)) - 1);
+                    w = bothOf(w, same(kept >= 11 ? 0xfffu : ~((1u << (11 - kept)) - 1)));
                 }
             }
             else if (two == kSub)
-                w = toWord(wrapped(toSample(w) - static_cast<int32_t>(second)));
-            lamps[1] = w;
-            return toSample(w);
+                w = toWord(wrapped(minusWord(toSample(w), same(second))));
+            w = unlessSilent(w, x);
+            heard = x;
+            after2 = w;
+            return soundOf(toSample(w));
         }
-        REENCODE_INLINE Pair now(uint32_t at)
-        {
-            left = behind(e, at, e.away_[0]);
-            right = behind(e, at, e.away_[1]);
-            REENCODE_FRESH(e, left, right);
-            if (one == kOsc && at >> 12 != e.stepOf_) // the marked bits go one place to the left with each sixteenth
-            {
-                e.stepOf_ = at >> 12;
-                const uint32_t by = e.stepOf_ % 12;
-                e.bitMask_ = (first << by | first >> (12 - by)) & 0xfff;
-            }
-            const uint32_t random = one == kRnd ? hash(e.cycle_ << 16 | at) : 0;
-            uint32_t other[2];
-            const int32_t l = work(sideOf(m[left], 0), at, random, after), r = work(sideOf(m[right], 1), at, random >> 16, other);
-            return times(pairOf(static_cast<float>(l), static_cast<float>(r)), 1.0f / kFullScale);
-        }
-        REENCODE_INLINE void done(uint32_t) { show(e, left << 4, right << 4, after[0], after[1]); }
+        REENCODE_INLINE void done(uint32_t) { show(e, left << 4, right << 4, leftOf(unlessSilent(after1, heard)), leftOf(after2)); }
     };
 
     // ---- SEQ --------------------------------------------------------------------------------------------------------
@@ -158,7 +209,7 @@ struct Engine::Cores
         uint32_t read = 0;
 
         Seq(Engine& engine, const uint32_t* memory, uint32_t) : e(engine), m(memory) {}
-        REENCODE_INLINE Pair now(uint32_t at)
+        template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
         {
             const uint32_t step = at >> 13, in = at & 0x1fff, start = at & 0xe000;
             if ((step | e.cycle_ << 3) != e.stepOf_)
@@ -178,7 +229,7 @@ struct Engine::Cores
             }
             read = place;
             REENCODE_FRESH(e, place >> 4, (place >> 4) + 1);
-            return get(m, place, place);
+            return get(m, place);
         }
         REENCODE_INLINE void done(uint32_t at)
         {
@@ -195,101 +246,117 @@ struct Engine::Cores
         const uint32_t* const m;
 
         Tap(Engine& engine, const uint32_t* memory, uint32_t) : e(engine), m(memory) {}
-        REENCODE_INLINE int32_t sum(uint32_t at, int side) const
+        template <bool usual, bool backwards> REENCODE_INLINE int32_t sum(uint32_t at, int side) const
         {
-            int32_t all = 0;
-            const uint32_t* const taps = e.taps_[side];
-            const uint32_t turn = e.reversed_ ? 0 : 0xffffffffu; // adds what goes backwards, takes what goes forwards
-            for (int i = 0; i < e.tapCount_[side]; ++i)
-            {
-                const uint32_t place = (at + ((taps[i] ^ turn) - turn)) & 0xffff;
+            // An echo and the next one: in a room, the second of the two is upside down.
+            int32_t all = 0, others = 0;
+            const uint32_t* tap = e.taps_[side];
+            const auto echo = [&]() REENCODE_LAMBDA {
+                const uint32_t place = (backwards ? at + *tap++ : at - *tap++) & 0xffff;
                 REENCODE_FRESH(e, place);
-                const int32_t x = sideOf(m[place], side);
-                all += room && (i & 1) ? -x : x;
+                return sideOf(m[place], side);
+            };
+            int n = e.tapCount_[side];
+            for (; n >= 2; n -= 2)
+            {
+                all += echo();
+                others += echo();
             }
-            return all;
+            if (n)
+                all += echo();
+            return room ? all - others : all + others;
         }
-        REENCODE_INLINE Pair now(uint32_t at)
+        template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
         {
-            const float l = static_cast<float>(sum(at, 0)) * e.tapGain_[0], r = static_cast<float>(sum(at, 1)) * e.tapGain_[1];
-            return twelve(pairOf(l, r));
+            const bool backwards = ! usual && e.reversed_;
+            const int32_t l = backwards ? sum<usual, true>(at, 0) : sum<usual, false>(at, 0), r = backwards ? sum<usual, true>(at, 1) : sum<usual, false>(at, 1);
+            return twelve(pairOf(static_cast<float>(l) * e.tapGain_[0], static_cast<float>(r) * e.tapGain_[1]));
         }
         REENCODE_INLINE void done(uint32_t at) { show(e, at << 4, at << 4, 0, 0); }
     };
 
     // ---- RNG --------------------------------------------------------------------------------------------------------
-    struct Rng
+    template <int one, int two> struct Rng
     {
         static constexpr bool kSparse = false;
+        static constexpr bool kFirst = one != 0, kSecond = two == 1 || two == 3, kBent = kFirst && one != 4 && two == 2;
         Engine& e;
         const uint32_t* const m;
-        const int one, two;
+        const uint32_t backLeft, backRight, ticks;
         const uint32_t apart, apart2; // of the right side: a quarter of a turn, or nothing
-        uint64_t first, second;
+        const U4 rates;
+        U4 turns; // left and right of the first, then of the second
+        const F4 depth, still;
+        const float bend;
+        uint64_t noise;
         uint32_t left = 0, right = 0;
 
-        Rng(Engine& engine, const uint32_t* memory, uint32_t)
-            : e(engine), m(memory), one(engine.controls.one), two(engine.controls.two), apart(engine.controls.high1 & 0x80 ? 1u << 30 : 0),
-              apart2(engine.controls.high2 & 0x80 ? 1u << 30 : 0), first(engine.turns_[0]), second(engine.turns_[1])
+        Rng(Engine& engine, const uint32_t* memory, uint32_t n)
+            : e(engine), m(memory), backLeft(e.back_[0] >> 4), backRight(e.back_[1] >> 4), ticks(n), apart(e.controls.high1 & 0x80 ? 1u << 30 : 0),
+              apart2(kSecond && e.controls.high2 & 0x80 ? 1u << 30 : 0), rates(four(rateOf(0), rateOf(0), rateOf(1), rateOf(1))),
+              turns(four(partOf(0), partOf(0) + apart, partOf(1), partOf(1) + apart2)), depth(depths(e.depthOf_[0], e.depthOf_[1])),
+              still(stills(e.depthOf_[0], e.depthOf_[1])), bend(e.depthOf_[1]), noise(e.turns_[0])
         {
         }
-        REENCODE_INLINE float wave(uint32_t phase, int side) const
+        REENCODE_INLINE uint32_t rateOf(int i) const { return static_cast<uint32_t>(e.turnRate_[i]); }
+        REENCODE_INLINE uint32_t partOf(int i) const { return static_cast<uint32_t>(e.turns_[i]); }
+        // AM goes from nothing to all of it, RING through nothing and upside down.
+        static REENCODE_INLINE F4 depths(float a, float b) { return four(both(a), both(two == 1 ? b : 0.5f * b)); }
+        static REENCODE_INLINE F4 stills(float a, float b) { return four(both(1.0f - a), both(two == 1 ? 1.0f - b : 1.0f - 0.5f * b)); }
+
+        template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
         {
-            switch (one)
-            {
-            case 1: return sine(phase);
-            case 2: return 1.0f - 4.0f * absOf(static_cast<float>(static_cast<int32_t>(phase)) * kPart32);
-            case 3: return phase >> 31 ? -1.0f : 1.0f;
-            default: return e.sampled_[side];
-            }
-        }
-        REENCODE_INLINE Pair now(uint32_t at)
-        {
-            left = right = at << 4;
+            left = right = at;
             if (two == kSub)
             {
-                left = (left - e.back_[0]) & kPlaces20;
-                right = (right - e.back_[1]) & kPlaces20;
+                left = (at - backLeft) & 0xffff;
+                right = (at - backRight) & 0xffff;
             }
-            REENCODE_FRESH(e, left >> 4, right >> 4, (left >> 4) + 1, (right >> 4) + 1);
-            const Pair x = get(m, left, right);
-            first += e.turnRate_[0];
-            second += e.turnRate_[1];
-            auto p = static_cast<uint32_t>(first);
-            const auto q = static_cast<uint32_t>(second);
-            const float d2 = e.depthOf_[1];
-            if (two == 2) // the second bends the first, by up to two turns
-                p += static_cast<uint32_t>(static_cast<int32_t>(sine(q) * d2 * 2147480000.0f)) * 4u;
-            float l = 1.0f, r = 1.0f;
-            if (one != 0)
+            REENCODE_FRESH(e, left, right, left + 1, right + 1);
+            const Pair x = two == kSub ? getWhole(m, left, right) : getWhole(m, at);
+            turns = turns + rates;
+            F4 wave = splat(0.0f);
+            if (one == 1 || kSecond || kBent)
+                wave = sines(turns);
+            U4 phases = turns;
+            if (kBent) // the second bends the first, by up to two turns
+                phases = turns + timesFour(wholeSigned(four(high(wave), high(wave)) * splat(bend) * splat(2147480000.0f)));
+            Pair gain = both(1.0f);
+            if (kFirst)
             {
-                if (one == 4 && static_cast<uint32_t>(first >> 32) != e.sampledOf_)
+                F4 first = wave;
+                if (one == 1 && kBent)
+                    first = sines(phases);
+                else if (one == 2)
+                    first = minusTimes(splat(1.0f), splat(4.0f), vabs(part32(phases)));
+                else if (one == 3)
+                    first = signOne(phases);
+                else if (one == 4)
                 {
-                    e.sampledOf_ = static_cast<uint32_t>(first >> 32);
-                    const uint32_t any = hash(e.sampledOf_);
-                    e.sampled_[0] = static_cast<float>(static_cast<int32_t>(any & 0xffff) - 32768) * (1.0f / 32768.0f);
-                    e.sampled_[1] = apart ? static_cast<float>(static_cast<int32_t>(any >> 16) - 32768) * (1.0f / 32768.0f) : e.sampled_[0];
+                    noise += rateOf(0);
+                    if (static_cast<uint32_t>(noise >> 32) != e.sampledOf_)
+                    {
+                        e.sampledOf_ = static_cast<uint32_t>(noise >> 32);
+                        const uint32_t any = hash(e.sampledOf_);
+                        e.sampled_[0] = static_cast<float>(static_cast<int32_t>(any & 0xffff) - 32768) * (1.0f / 32768.0f);
+                        e.sampled_[1] = apart ? static_cast<float>(static_cast<int32_t>(any >> 16) - 32768) * (1.0f / 32768.0f) : e.sampled_[0];
+                    }
+                    first = four(pairOf(e.sampled_), both(0.0f));
                 }
-                const float d = e.depthOf_[0], still = 1.0f - d;
-                l = still + d * wave(p, 0);
-                r = still + d * (apart ? wave(p + apart, 1) : wave(p, 1));
+                gain = plusTimes(low(still), low(depth), low(first));
             }
-            if (two == 1 || two == 3)
+            if (kSecond)
             {
-                const float a = sine(q), b = apart2 ? sine(q + apart2) : a;
-                const float still = two == 1 ? 1.0f - d2 : 1.0f - 0.5f * d2, share = two == 1 ? d2 : 0.5f * d2;
-                l *= still + share * a;
-                r *= still + share * b;
+                const Pair second = plusTimes(high(still), high(depth), high(wave));
+                gain = kFirst ? times(gain, second) : second;
             }
-            float both[2];
-            keep(both, x);
-            return twelve(pairOf(both[0] * l, both[1] * r));
+            return twelve(times(x, gain));
         }
         REENCODE_INLINE void done(uint32_t)
         {
-            e.turns_[0] = first;
-            e.turns_[1] = second;
-            show(e, left, right, one ? 0x8000u >> (static_cast<uint32_t>(first) >> 28) : 0, two && two != kSub ? 0x8000u >> (static_cast<uint32_t>(second) >> 28) : 0);
+            for (int i = 0; i < 2; ++i)
+                e.turns_[i] += static_cast<uint64_t>(ticks) * rateOf(i);
+            show(e, left << 4, right << 4, one ? 0x8000u >> (partOf(0) >> 28) : 0, two && two != kSub ? 0x8000u >> (partOf(1) >> 28) : 0);
         }
     };
 
@@ -301,40 +368,71 @@ struct Engine::Cores
         static constexpr bool kSparse = false;
         Engine& e;
         const uint32_t* const m;
-        uint64_t turns;
+        const uint32_t ticks, rate;
+        uint32_t phase, last; // where the first grain is, and the tick before
+        F4 from, way;         // left and right of the first grain, then of the second
         uint32_t left = 0, right = 0;
 
-        Pit(Engine& engine, const uint32_t* memory, uint32_t) : e(engine), m(memory), turns(engine.turns_[0]) {}
-        REENCODE_INLINE Pair grain(uint32_t at, int which, uint32_t phase, uint32_t& l, uint32_t& r) const
+        Pit(Engine& engine, const uint32_t* memory, uint32_t n) : e(engine), m(memory), ticks(n), rate(static_cast<uint32_t>(e.turnRate_[0])), phase(static_cast<uint32_t>(e.turns_[0]))
         {
-            const float age = static_cast<float>(phase >> 8) * (1.0f / 16777216.0f);
-            const auto a = static_cast<uint32_t>(e.grainFrom_[which][0] + e.grainWay_[which][0] * age), b = static_cast<uint32_t>(e.grainFrom_[which][1] + e.grainWay_[which][1] * age);
-            const uint32_t base = at << 4;
-            l = (e.reversed_ ? base + a : base - a) & kPlaces20;
-            r = (e.reversed_ ? base + b : base - b) & kPlaces20;
-            REENCODE_FRESH(e, l >> 4, r >> 4, (l >> 4) + 1, (r >> 4) + 1);
-            return two ? plus(get(m, l, l), get(m, r, r)) : get(m, l, r);
+            const uint64_t turns = e.turns_[0];
+            const bool known = grain(turns, 0) == e.grainOf_[0] && grain(turns, 1) == e.grainOf_[1];
+            last = known ? phase : ~(phase + rate); // as if one began now
+            take();
         }
-        REENCODE_INLINE Pair now(uint32_t at)
+        static REENCODE_INLINE uint32_t grain(uint64_t turns, uint32_t which) { return static_cast<uint32_t>((turns + (which ? 0x80000000u : 0u)) >> 32); }
+        REENCODE_INLINE void take()
         {
-            turns += e.turnRate_[0];
-            const uint64_t other = turns + 0x80000000u;
-            if (static_cast<uint32_t>(turns >> 32) != e.grainOf_[0])
-                e.newGrain(0, static_cast<uint32_t>(turns >> 32));
-            if (static_cast<uint32_t>(other >> 32) != e.grainOf_[1])
-                e.newGrain(1, static_cast<uint32_t>(other >> 32));
-            const auto phase = static_cast<uint32_t>(turns);
-            uint32_t l, r;
-            const Pair a = grain(at, 0, phase, left, right), b = grain(at, 1, static_cast<uint32_t>(other), l, r);
-            const float up = 1.0f - 2.0f * absOf(static_cast<float>(static_cast<int32_t>(phase + 0x80000000u)) * kPart32); // 0 where the first grain begins, 1 in its middle
-            const float share = up * up * (3.0f - 2.0f * up);
-            const Pair both = plus(b, times(minus(a, b), share));
-            return twelve(two ? times(both, 0.70710678f) : both);
+            from = load(e.grainFrom_[0]);
+            way = load(e.grainWay_[0]);
+        }
+        // Each grain begins where the phase of the other one is half way.
+        REENCODE_NOINLINE static void begin(Engine& e, uint32_t phase)
+        {
+            uint64_t turns = e.turns_[0]; // a few ticks ago
+            turns += static_cast<uint32_t>(phase - static_cast<uint32_t>(turns));
+            for (int i = 0; i < 2; ++i)
+                if (grain(turns, static_cast<uint32_t>(i)) != e.grainOf_[i])
+                    e.newGrain(i, grain(turns, static_cast<uint32_t>(i)));
+        }
+        template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
+        {
+            phase += rate;
+            if (__builtin_expect(static_cast<int32_t>(phase ^ last) < 0, 0))
+            {
+                begin(e, phase);
+                take();
+            }
+            last = phase;
+            const uint32_t other = phase + 0x80000000u;
+            const U4 phases = four(phase, phase, other, other);
+            const U4 away = whole(plusTimes(from, way, upper24(phases))), base = fourOf(at << 4);
+            alignas(16) uint32_t place[4];
+            put(place, (! usual && e.reversed_ ? base + away : base - away) & fourOf(kPlaces20));
+            left = place[0];
+            right = place[1];
+            REENCODE_FRESH(e, place[0] >> 4, place[1] >> 4, (place[0] >> 4) + 1, (place[1] >> 4) + 1, place[2] >> 4, place[3] >> 4, (place[2] >> 4) + 1, (place[3] >> 4) + 1);
+            Pair a, b;
+            if (two)
+            {
+                const F4 one = getTwo(m, place[0], place[1]), next = getTwo(m, place[2], place[3]);
+                a = plus(low(one), high(one));
+                b = plus(low(next), high(next));
+            }
+            else
+            {
+                const F4 grains = getTwo(m, place[0], place[1], place[2], place[3]);
+                a = low(grains);
+                b = high(grains);
+            }
+            // 0 where the first grain begins, 1 in its middle
+            const Pair up = high(minusTimes(splat(1.0f), splat(2.0f), vabs(part32(phases)))), share = times(times(up, up), minusTimes(both(3.0f), up, 2.0f));
+            const Pair sum = plusTimes(b, minus(a, b), share);
+            return twelve(two ? times(sum, 0.70710678f) : sum);
         }
         REENCODE_INLINE void done(uint32_t)
         {
-            e.turns_[0] = turns;
-            const auto phase = static_cast<uint32_t>(turns);
+            e.turns_[0] += static_cast<uint64_t>(ticks) * rate;
             show(e, left, right, 0x8000u >> (phase >> 28), 0x8000u >> ((phase + 0x80000000u) >> 28));
         }
     };
@@ -348,10 +446,10 @@ struct Engine::Cores
         const uint32_t* const m;
 
         Vox(Engine& engine, const uint32_t* memory, uint32_t) : e(engine), m(memory) {}
-        REENCODE_INLINE Pair now(uint32_t at)
+        template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
         {
             REENCODE_FRESH(e, at);
-            return get(m, at << 4, at << 4);
+            return getWhole(m, at);
         }
         REENCODE_INLINE void done(uint32_t at)
         {
@@ -359,6 +457,29 @@ struct Engine::Cores
             show(e, at << 4, at << 4, lamps >> 16, lamps & 0xffff);
         }
     };
+
+    template <template <int, int> class Core, int one> static Ticks pickTwo(int two)
+    {
+        switch (two)
+        {
+        case 1: return &Engine::run<Core<one, 1>>;
+        case 2: return &Engine::run<Core<one, 2>>;
+        case 3: return &Engine::run<Core<one, 3>>;
+        case 4: return &Engine::run<Core<one, 4>>;
+        default: return &Engine::run<Core<one, 0>>;
+        }
+    }
+    template <template <int, int> class Core> static Ticks pick(int one, int two)
+    {
+        switch (one)
+        {
+        case 1: return pickTwo<Core, 1>(two);
+        case 2: return pickTwo<Core, 2>(two);
+        case 3: return pickTwo<Core, 3>(two);
+        case 4: return pickTwo<Core, 4>(two);
+        default: return pickTwo<Core, 0>(two);
+        }
+    }
 };
 
 // ---- What changes less often than a tick ------------------------------------------------------------------------
@@ -449,7 +570,7 @@ void Engine::setCore()
     case kBit:
         away_[0] = c.one ? words_[0] >> 12 << 12 : 0;
         away_[1] = c.two ? words_[1] >> 12 << 12 : 0;
-        ticks_ = &Engine::run<Cores::Bit>;
+        ticks_ = Cores::pick<Cores::Bit>(c.one, c.two);
         break;
     case kSeq: ticks_ = &Engine::run<Cores::Seq>; break;
     case kTap:
@@ -480,7 +601,7 @@ void Engine::setCore()
             turnRate_[i] = ringRate(high[i]);
             depthOf_[i] = static_cast<float>(low[i]) * (1.0f / 255.0f);
         }
-        ticks_ = &Engine::run<Cores::Rng>;
+        ticks_ = Cores::pick<Cores::Rng>(c.one, c.two);
         break;
     }
     case kPit:
@@ -575,7 +696,7 @@ REENCODE_NOINLINE void Engine::voice(float* f)
     }
     if (controls.one != 0)
     {
-        const F4 in = twice(x);
+        const F4 in = four(pairOf(x), pairOf(x));
         F4 sum = splat(0.0f);
         for (int half = 0; half < 8; half += 4)
         {
@@ -586,7 +707,8 @@ REENCODE_NOINLINE void Engine::voice(float* f)
             store(spoken_[1] + half, v2 + v2 - two);
             sum = sum + v1 * load(speak_[3] + half);
         }
-        storeHalfSum(x, sum + sum);
+        const F4 out = sum + sum;
+        keep(x, times(plus(low(out), high(out)), 0.5f));
     }
     keep(f, twelve(pairOf(x)));
 

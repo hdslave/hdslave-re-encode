@@ -198,6 +198,7 @@ class Engine
   private:
     using Ticks = void (*)(Engine&, const float*, const float*, float*);
     template <class Core> static void run(Engine& e, const float* from, const float* to, float* out); // tick.h
+    void half(const float* from, const float* to, float* out);
     template <int one, int two> struct Cpu;
     template <int one> static Ticks pick(int two);
     struct Cores;    // the others (cores.cpp)
@@ -237,6 +238,7 @@ class Engine
 
     // The clock: 16 bits of place and 48 below it.
     uint64_t phase_ = 0, step_ = 0;
+    bool usual_ = false; // what goes on in frames(): forwards, into the memory, nothing to clear and no bounce
     float perTick_ = 0.0f; // half frames
     double speed_ = -1.0;  // ticks in half a frame that step_ stands for
     uint64_t lfo_ = 0;     // OSC and RND: 2^20 to a swing or to a new random place
@@ -267,7 +269,8 @@ class Engine
     float depthOf_[2] = {}, sampled_[2] = {}; // RNG
     uint32_t sampledOf_ = ~0u;
     uint32_t grainOf_[2] = {~0u, ~0u};  // PIT
-    float grainFrom_[2][2] = {}, grainWay_[2][2] = {}, grainLong_ = 2048.0f, tune_[2] = {};
+    alignas(16) float grainFrom_[2][2] = {}, grainWay_[2][2] = {};
+    float grainLong_ = 2048.0f, tune_[2] = {};
     float grainBack_[2] = {}, grainSpread_ = 0.0f;
     Formula formula_;                   // USR
     uint32_t groupOf_ = ~0u;
@@ -294,27 +297,26 @@ class Engine
     Trim trim_;
     Limiter limiter_;
     Filter filter_;
-    float back2_[2] = {}, dc_[2] = {}, dcStep_ = 0.0f;
+    alignas(16) float back2_[2] = {}, dc_[2] = {};
+    float dcStep_ = 0.0f;
     alignas(16) float analog_[4] = {}, held_[2] = {};
     alignas(16) float meterIn_[4] = {}, meterOut_[4] = {};
 
     // What glides, with its way in each frame of this chunk
-    struct Glide
+    enum Gliding { kGain, kOut, kFeed, kMix, kLate };
+    alignas(16) float at_[8] = {}, pace_[8] = {};
+    void aim(Gliding what, float target)
     {
-        float at = 0.0f, step = 0.0f;
-        void aim(float target, float share, bool now)
+        float &at = at_[what], &pace = pace_[what];
+        if (jump_)
+            at = target;
+        pace = (target - at) * glide_ * (1.0f / kChunk);
+        if (absOf(target - at) < 1.0e-6f)
         {
-            if (now)
-                at = target;
-            step = (target - at) * share * (1.0f / kChunk);
-            if (absOf(target - at) < 1.0e-6f)
-            {
-                at = target;
-                step = 0.0f;
-            }
+            at = target;
+            pace = 0.0f;
         }
-    };
-    Glide in_, out_, feed_, mix_, late_;
+    }
     float knobFreq_ = 0.5f, knobFilter_ = 0.0f, setFilter_ = 9.0f;
     int setPlace_ = kPlaceOff;
     bool jump_ = true;
@@ -323,7 +325,7 @@ class Engine
     static constexpr int kDry = 128;
     alignas(16) float dry_[2 * kDry] = {};
     uint32_t dryAt_ = 0;
-    float delayed_[2] = {};
+    alignas(16) float delayed_[2] = {};
     SameTurn turn_;
 
     int left_ = 0;

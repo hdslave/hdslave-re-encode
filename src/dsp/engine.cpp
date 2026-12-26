@@ -73,46 +73,52 @@ enum FormulaUse
 template <int one, int two> struct Engine::Cpu
 {
     static constexpr bool kSparse = false;
+    // Whether a place can lie between two frames, and whether both sides are always read from the same one.
+    static constexpr bool kBetween = one == kMul || one == kOsc || one == kRnd || two == kXor;
+    static constexpr bool kTogether = one != kOsc && one != kRnd && (two == kNop2 || two == kOr || two == kMsk);
     Engine& e;
     const uint32_t* const m;
+    const uint32_t mask1, multiply, negative, rate, depth, wide, mask2, mask2Right, back, backRight, steps, ticks;
     uint64_t lfo;
+    uint32_t low; // OSC needs no more of it
     uint32_t left = 0, right = 0, middle = 0;
 
-    Cpu(Engine& engine, const uint32_t* memory, uint32_t) : e(engine), m(memory), lfo(engine.lfo_) {}
+    Cpu(Engine& engine, const uint32_t* memory, uint32_t n)
+        : e(engine), m(memory), mask1(~e.mask1_), multiply(e.multiply_), negative(e.negative_ ? ~0u : 0u), rate(e.rate_), depth(e.depth_), wide(e.wide_),
+          mask2(e.mask2_), mask2Right(e.half_ ? e.mask2_ ^ 0x80000 : e.mask2_), back(e.back_[0]), backRight(e.back_[1]), steps(e.steps_), ticks(n), lfo(e.lfo_), low(static_cast<uint32_t>(lfo))
+    {
+    }
 
-    REENCODE_INLINE Pair now(uint32_t at)
+    template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
     {
         const uint32_t base = at << 4;
         left = right = base;
         uint32_t formula = 0;
         if (one == kAnd)
-            left = right = base & ~e.mask1_;
+            left = right = base & mask1;
         else if (one == kMul)
-        {
-            const uint32_t to20 = (at * e.multiply_) >> 4;
-            left = right = (e.negative_ ? 0u - to20 : to20) & kPlaces20;
-        }
+            left = right = ((((at * multiply) >> 4) ^ negative) - negative) & kPlaces20;
         else if (one == kOsc)
         {
-            const uint32_t p = static_cast<uint32_t>(lfo) & 0xfffff;
-            const uint32_t swing = e.rate_ == 0 ? 0x7ffff : p < 0x80000 ? p : 0xfffff - p;
-            const auto far = static_cast<uint32_t>((static_cast<uint64_t>(e.depth_) * swing + 0x7ffff) >> 19);
+            const uint32_t p = low & 0xfffff;
+            const uint32_t swing = rate == 0 ? 0x7ffff : p < 0x80000 ? p : 0xfffff - p;
+            const auto far = static_cast<uint32_t>((static_cast<uint64_t>(depth) * swing + 0x7ffff) >> 19);
             left = (base - far) & kPlaces20;
-            right = e.wide_ ? (base - (e.depth_ - far)) & kPlaces20 : left;
+            right = wide ? (base - (depth - far)) & kPlaces20 : left;
         }
         else if (one == kRnd)
         {
-            const uint32_t k = e.rate_ == 0 ? e.cycle_ : static_cast<uint32_t>(lfo >> 20);
+            const uint32_t k = rate == 0 ? e.cycle_ : static_cast<uint32_t>(lfo >> 20);
             if (k != e.random_ || ! e.randomSet_)
                 e.newRandom(k);
-            const int64_t part = e.rate_ == 0 ? 0 : static_cast<int64_t>(lfo & 0xfffff);
+            const int64_t part = rate == 0 ? 0 : static_cast<int64_t>(lfo & 0xfffff);
             const auto l = static_cast<uint32_t>(e.from_[0] + static_cast<int32_t>((e.way_[0] * part) >> 20));
-            left = (base - static_cast<uint32_t>((static_cast<uint64_t>(e.depth_) * l) >> 24)) & kPlaces20;
+            left = (base - static_cast<uint32_t>((static_cast<uint64_t>(depth) * l) >> 24)) & kPlaces20;
             right = left;
-            if (e.wide_)
+            if (wide)
             {
                 const auto r = static_cast<uint32_t>(e.from_[1] + static_cast<int32_t>((e.way_[1] * part) >> 20));
-                right = (base - static_cast<uint32_t>((static_cast<uint64_t>(e.depth_) * r) >> 24)) & kPlaces20;
+                right = (base - static_cast<uint32_t>((static_cast<uint64_t>(depth) * r) >> 24)) & kPlaces20;
             }
         }
         else if (one >= kIsPlace)
@@ -129,44 +135,47 @@ template <int one, int two> struct Engine::Cpu
 
         if (two == kOr)
         {
-            left |= e.mask2_;
-            right |= e.mask2_;
+            left |= mask2;
+            right |= mask2;
         }
         else if (two == kXor)
         {
-            left ^= e.mask2_;
-            right ^= e.half_ ? e.mask2_ ^ 0x80000 : e.mask2_;
+            left ^= mask2;
+            right ^= mask2Right;
         }
         else if (two == kMsk)
         {
-            if (! ((e.steps_ >> (7 - (at >> 13))) & 1))
+            if (! ((steps >> (7 - (at >> 13))) & 1))
                 left = right = base;
-            left = (left - e.back_[0]) & kPlaces20;
-            right = (right - e.back_[0]) & kPlaces20;
+            left = (left - back) & kPlaces20;
+            right = (right - back) & kPlaces20;
         }
         else if (two == kSub)
         {
-            left = (left - e.back_[0]) & kPlaces20;
-            right = (right - e.back_[1]) & kPlaces20;
+            left = (left - back) & kPlaces20;
+            right = (right - backRight) & kPlaces20;
         }
 
         REENCODE_FRESH(e, left >> 4, right >> 4, (left >> 4) + 1, (right >> 4) + 1);
-        const Pair x = get(m, left, right);
-        if (one == kOsc || one == kRnd)
-            lfo += e.rate_;
+        const Pair x = kTogether ? (kBetween ? get(m, left) : getWhole(m, left >> 4)) : kBetween ? get(m, left, right) : getWhole(m, left >> 4, right >> 4);
+        if (one == kRnd)
+            lfo += rate;
+        else if (one == kOsc)
+            low += rate;
         if (one == kIsLevel)
             return twelve(times(x, static_cast<float>(static_cast<int32_t>(formula & 0xff)) * (1.0f / 255.0f)));
         if (one == kIsSound)
         {
             keep(e.source_, x);
             const float s = static_cast<float>(static_cast<int32_t>(formula & 0xff) - 128) * (1.0f / 128.0f);
-            return twelve(pairOf(s * e.level_[0], s * e.level_[1]));
+            return twelve(times(pairOf(e.level_), s));
         }
         return x;
     }
     REENCODE_INLINE void done(uint32_t)
     {
-        e.lfo_ = lfo;
+        if (one == kRnd || one == kOsc)
+            e.lfo_ += static_cast<uint64_t>(ticks) * rate;
         e.view_.readLeft.store(left, std::memory_order_relaxed);
         e.view_.readRight.store(right, std::memory_order_relaxed);
         e.view_.lamps[0].store(static_cast<uint16_t>(middle >> 4), std::memory_order_relaxed);
@@ -679,13 +688,13 @@ void Engine::chunk()
     clock();
     view_.following.store(following_, std::memory_order_relaxed);
 
-    in_.aim(decibelGain(c.input), glide_, jump_);
-    out_.aim(decibelGain(c.output), glide_, jump_);
-    feed_.aim((c.invert ? -c.feedback : c.feedback) * loopScale_, glide_, jump_);
-    mix_.aim(c.mix, glide_, jump_);
+    aim(kGain, decibelGain(c.input));
+    aim(kOut, decibelGain(c.output));
+    aim(kFeed, (c.invert ? -c.feedback : c.feedback) * loopScale_);
+    aim(kMix, c.mix);
     // The other sound is late by the filters and by half a tick on average, up to a clock too slow to matter.
     const float ticks = static_cast<float>(speed_) * 2.0f;
-    late_.aim(kWetDelay + (ticks > 1.0f / 64.0f ? 0.5f / ticks : 32.0f), glide_, jump_);
+    aim(kLate, kWetDelay + (ticks > 1.0f / 64.0f ? 0.5f / ticks : 32.0f));
 
     knobFilter_ += jump_ ? c.filter - knobFilter_ : (c.filter - knobFilter_) * glide_;
     if (absOf(c.filter - knobFilter_) < 1.0e-5f)
@@ -768,32 +777,52 @@ void Engine::process(const float* inL, const float* inR, float* outL, float* out
     }
 }
 
+// Half a frame. Without a tick the converter goes on holding what it holds.
+REENCODE_INLINE void Engine::half(const float* from, const float* to, float* out)
+{
+    const uint64_t after = phase_ + step_;
+    if ((after ^ phase_) >> 48)
+        return ticks_(*this, from, to, out);
+    phase_ = after;
+    keep(out, pairOf(held_));
+}
+
 REENCODE_NOINLINE void Engine::frames(const float* inL, const float* inR, float* outL, float* outR, int n)
 {
     const int place = absOf(knobFilter_) < kFilterDead ? static_cast<int>(kPlaceOff) : controls.place;
     const bool limiting = controls.limiter, flip = controls.flip;
     F4 mostIn = load(meterIn_), mostOut = load(meterOut_);
-    float loudest = loudest_, loudIn = loudIn_;
-    const bool looping = feed_.at != 0.0f || feed_.step != 0.0f, hush = hush_ && looping;
+    Pair loudest = both(loudest_), loudIn = both(loudIn_);
+    const bool looping = at_[kFeed] != 0.0f || pace_[kFeed] != 0.0f, hush = hush_ && looping;
     if (! looping)
     {
         trim_.reset();
         back2_[0] = back2_[1] = 0.0f;
     }
+    usual_ = writing_ && ! reversed_ && ! shadow_ && staleCount_ == 0;
+    // The dry sound: whole frames from the ring, and half a frame to one and a half through an all-pass
+    uint32_t whole = 0;
+    float share = 0.0f;
+    const auto waits = [&](float late) {
+        whole = static_cast<uint32_t>(late - 0.5f);
+        const float part = late - static_cast<float>(static_cast<int32_t>(whole));
+        share = (1.0f - part) / (1.0f + part);
+    };
+    waits(at_[kLate]);
+    uint32_t dryAt = dryAt_;
     for (int i = 0; i < n; ++i)
     {
-        const float l = inL[i], r = inR[i];
-        dry_[2 * (dryAt_ % kDry)] = l;
-        dry_[2 * (dryAt_ % kDry) + 1] = r;
+        const Pair in = pairOf(inL + i, inR + i);
+        keep(dry_ + 2 * (dryAt % kDry), in);
+        loudIn = most(loudIn, absOf(in));
 
         // Into the memory
-        alignas(16) float f[2] = {l * in_.at + back2_[0], r * in_.at + back2_[1]};
-        in_.at += in_.step;
+        Pair f = plusTimes(pairOf(back2_), in, at_[kGain]);
         if (place == kPlaceIn)
-            filter_.run(f);
-        lift1_.run(f);
+            f = filter_.run(f);
+        f = lift1_.run(f);
         if (limiting)
-            limiter_.run(f);
+            f = limiter_.run(f);
         const F4 risen = up1_.up(f);
         mostIn = vmax(mostIn, vabs(risen));
         const F4 bent = clip1_.run(risen);
@@ -801,77 +830,65 @@ REENCODE_NOINLINE void Engine::frames(const float* inL, const float* inR, float*
         // Two half frames of ticks
         alignas(16) float now[4], converted[4];
         store(now, bent);
-        ticks_(*this, analog_, now, converted);
-        ticks_(*this, now, now + 2, converted + 2);
-        analog_[0] = now[2];
-        analog_[1] = now[3];
-        down1_.down(load(converted), f);
+        half(analog_, now, converted);
+        half(now, now + 2, converted + 2);
+        keep(analog_, pairOf(now + 2));
+        f = down1_.down(load(converted));
         if (follows_)
-            voice(f);
+        {
+            keep(converted, f);
+            voice(converted);
+            f = pairOf(converted);
+        }
 
         // Out of it
-        for (int s = 0; s < 2; ++s)
-        {
-            f[s] -= dc_[s];
-            dc_[s] += f[s] * dcStep_;
-        }
+        const Pair dc = pairOf(dc_);
+        f = minus(f, dc);
+        keep(dc_, plusTimes(dc, f, dcStep_));
         if (place == kPlaceOut)
-            filter_.run(f);
-        alignas(16) float b[2] = {f[0], f[1]};
-        if (place == kPlaceFeedback)
-            filter_.run(b);
+            f = filter_.run(f);
         if (looping)
         {
-            trim_.run(b);
-            back2_[0] = b[flip ? 1 : 0] * feed_.at;
-            back2_[1] = b[flip ? 0 : 1] * feed_.at;
-            feed_.at += feed_.step;
+            Pair b = trim_.run(place == kPlaceFeedback ? filter_.run(f) : f);
+            if (flip)
+                b = crossed(b);
+            keep(back2_, times(b, at_[kFeed]));
+            if (hush)
+                for (float& x : back2_)
+                {
+                    const float less = absOf(x) - 0.55f / kFullScale;
+                    x = less <= 0.0f ? 0.0f : x < 0.0f ? -less : less;
+                }
         }
-        if (hush)
-            for (float& x : back2_)
-            {
-                const float less = absOf(x) - 0.55f / kFullScale;
-                x = less <= 0.0f ? 0.0f : x < 0.0f ? -less : less;
-            }
+        else if (place == kPlaceFeedback)
+            filter_.run(f);
 
-        f[0] *= out_.at;
-        f[1] *= out_.at;
-        out_.at += out_.step;
-        lift2_.run(f);
+        f = lift2_.run(times(f, at_[kOut]));
         const F4 final = up2_.up(f);
         mostOut = vmax(mostOut, vabs(final));
-        down2_.down(clip2_.run(final), f);
+        f = down2_.down(clip2_.run(final));
 
-        // With the input as it was then: whole frames from the ring, and half a frame to one and a half through an all-pass
-        const float mix = mix_.at;
-        mix_.at += mix_.step;
+        // With the input as it was then
+        const float mix = at_[kMix];
         if (mix != 1.0f)
         {
-            const float late = late_.at;
-            const auto whole = static_cast<int>(late - 0.5f);
-            const float part = late - static_cast<float>(whole), share = (1.0f - part) / (1.0f + part);
-            const float* now2 = dry_ + 2 * ((dryAt_ - static_cast<uint32_t>(whole)) % kDry);
-            const float* last2 = dry_ + 2 * ((dryAt_ - static_cast<uint32_t>(whole) - 1) % kDry);
-            alignas(16) float d[2];
-            for (int s = 0; s < 2; ++s)
-            {
-                delayed_[s] = share * (now2[s] - delayed_[s]) + last2[s];
-                d[s] = delayed_[s];
-            }
-            turn_.run(d);
-            for (int s = 0; s < 2; ++s)
-                f[s] = d[s] + (f[s] - d[s]) * mix;
+            if (pace_[kLate] != 0.0f)
+                waits(at_[kLate]);
+            const Pair one = pairOf(dry_ + 2 * ((dryAt - whole) % kDry)), before = pairOf(dry_ + 2 * ((dryAt - whole - 1) % kDry));
+            Pair d = plusTimes(before, minus(one, pairOf(delayed_)), share);
+            keep(delayed_, d);
+            d = turn_.run(d);
+            f = plusTimes(d, minus(f, d), mix);
         }
-        late_.at += late_.step;
-        ++dryAt_;
-        const float a = most(absOf(f[0]), absOf(f[1])), q = most(absOf(l), absOf(r));
-        loudest = most(loudest, a);
-        loudIn = most(loudIn, q);
-        outL[i] = f[0];
-        outR[i] = f[1];
+        store(at_, load(at_) + load(pace_));
+        at_[kLate] += pace_[kLate];
+        ++dryAt;
+        loudest = most(loudest, absOf(f));
+        keep(outL + i, outR + i, f);
     }
-    loudest_ = loudest;
-    loudIn_ = loudIn;
+    dryAt_ = dryAt;
+    loudest_ = mostOf(loudest);
+    loudIn_ = mostOf(loudIn);
     store(meterIn_, mostIn);
     store(meterOut_, mostOut);
 }

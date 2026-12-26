@@ -22,9 +22,9 @@ struct HalfBand
         alignas(16) static constexpr float c[12] = {kHalfBand[0], kHalfBand[0], kHalfBand[1], kHalfBand[1], kHalfBand[2], kHalfBand[2],
                                                     kHalfBand[3], kHalfBand[3], kHalfBand[4], kHalfBand[4], kHalfBand[5], kHalfBand[5]};
         const F4 x1 = load(s), a1 = load(s + 4), b1 = load(s + 8), c1 = load(s + 12);
-        const F4 a = (x - a1) * load(c) + x1;
-        const F4 b = (a - b1) * load(c + 4) + a1;
-        const F4 d = (b - c1) * load(c + 8) + b1;
+        const F4 a = plusTimes(x1, x - a1, load(c));
+        const F4 b = plusTimes(a1, a - b1, load(c + 4));
+        const F4 d = plusTimes(b1, b - c1, load(c + 8));
         store(s, x);
         store(s + 4, a);
         store(s + 8, b);
@@ -32,9 +32,13 @@ struct HalfBand
         return d;
     }
     // One frame in, two out: left and right of the first, then of the second.
-    REENCODE_INLINE F4 up(const float* frame) { return run(twice(frame)); }
+    REENCODE_INLINE F4 up(Pair frame) { return run(four(frame, frame)); }
     // Two frames in, one out.
-    REENCODE_INLINE void down(F4 two, float* frame) { storeHalfSum(frame, run(across(two, two))); }
+    REENCODE_INLINE Pair down(F4 two)
+    {
+        const F4 out = run(across(two, two));
+        return times(plus(low(out), high(out)), 0.5f);
+    }
 };
 
 // What going up and down twice does to a sound: nothing to its level, but it turns the phase of the treble. The dry sound
@@ -44,17 +48,30 @@ struct SameTurn
     static constexpr int kSections = 12;
     alignas(16) float s[2 * (kSections + 1)] = {};
     void reset() { *this = SameTurn(); }
-    REENCODE_INLINE void run(float* f)
+    template <int k> REENCODE_INLINE void section(Pair& x, Pair& before)
     {
-        Pair x = pairOf(f);
-        for (int k = 0; k < kSections; ++k)
-        {
-            const Pair before = pairOf(s + 2 * k);
-            keep(s + 2 * k, x);
-            x = plus(times(minus(x, pairOf(s + 2 * k + 2)), kHalfBand[k % 6]), before);
-        }
-        keep(s + 2 * kSections, x);
-        keep(f, x);
+        const Pair next = pairOf(s + 2 * k + 2);
+        x = plusTimes(before, minus(x, next), kHalfBand[k % 6]);
+        keep(s + 2 * k + 2, x);
+        before = next;
+    }
+    REENCODE_INLINE Pair run(Pair x)
+    {
+        Pair before = pairOf(s);
+        keep(s, x);
+        section<0>(x, before);
+        section<1>(x, before);
+        section<2>(x, before);
+        section<3>(x, before);
+        section<4>(x, before);
+        section<5>(x, before);
+        section<6>(x, before);
+        section<7>(x, before);
+        section<8>(x, before);
+        section<9>(x, before);
+        section<10>(x, before);
+        section<11>(x, before);
+        return x;
     }
 };
 
@@ -72,10 +89,10 @@ struct SoftClip
         store(last, now);
         const F4 a = vmin(vmax(before, low), knee), b = vmin(vmax(now, low), knee);
         const F4 ea = before - a, eb = now - b; // what is beyond the curve's two ends
-        const F4 mean = (a + b) * (splat(0.5f) - (a * a + b * b) * splat(1.0f / 27.0f));
-        const F4 beyond = vabs(eb) - vabs(ea) - mean * (eb - ea);
-        const F4 way = now - before, square = way * way + splat(1.0e-9f);
-        return mean + beyond * way * reciprocal(square);
+        const F4 mean = (a + b) * minusTimes(splat(0.5f), plusTimes(a * a, b, b), splat(1.0f / 27.0f));
+        const F4 beyond = minusTimes(vabs(eb) - vabs(ea), mean, eb - ea);
+        const F4 way = now - before, square = plusTimes(splat(1.0e-9f), way, way);
+        return plusTimes(mean, beyond * way, reciprocal(square));
     }
 
   private:
@@ -95,17 +112,14 @@ struct SoftClip
 // Lifts the top of the treble by what SoftClip takes: 0.5 dB at 10 kHz, 1.9 dB at 18 kHz, right to 0.05 dB up to there.
 struct Lift
 {
-    float x1[2] = {}, y1[2] = {};
+    alignas(16) float x1[2] = {}, y1[2] = {};
     void reset() { *this = Lift(); }
-    REENCODE_INLINE void run(float* f)
+    REENCODE_INLINE Pair run(Pair x)
     {
-        for (int i = 0; i < 2; ++i)
-        {
-            const float x = f[i], y = 1.1101695f * x + 0.19983051f * x1[i] - 0.31f * y1[i];
-            x1[i] = x;
-            y1[i] = y;
-            f[i] = y;
-        }
+        const Pair y = minusTimes(plusTimes(times(x, 1.1101695f), pairOf(x1), 0.19983051f), pairOf(y1), 0.31f);
+        keep(x1, x);
+        keep(y1, y);
+        return y;
     }
 };
 
@@ -116,12 +130,12 @@ struct Trim
 {
     alignas(16) float x1[2] = {}, y1[2] = {};
     void reset() { *this = Trim(); }
-    REENCODE_INLINE void run(float* f)
+    REENCODE_INLINE Pair run(Pair x)
     {
-        const Pair x = pairOf(f), y = minus(times(plus(x, pairOf(x1)), 0.85f), times(pairOf(y1), 0.7f));
+        const Pair y = minusTimes(times(plus(x, pairOf(x1)), 0.85f), pairOf(y1), 0.7f);
         keep(x1, x);
         keep(y1, y);
-        keep(f, y);
+        return y;
     }
 };
 
@@ -142,9 +156,9 @@ struct Limiter
         gain = 1.0f;
         wait = 0;
     }
-    REENCODE_INLINE void run(float* f)
+    REENCODE_INLINE Pair run(Pair f)
     {
-        const float peak = most(absOf(f[0]), absOf(f[1]));
+        const float peak = mostOf(absOf(f));
         if (peak * gain > kThreshold)
         {
             gain = kThreshold / peak;
@@ -154,8 +168,7 @@ struct Limiter
             --wait;
         else
             gain += (1.0f - gain) * back;
-        f[0] *= gain;
-        f[1] *= gain;
+        return times(f, gain);
     }
 };
 
@@ -163,7 +176,7 @@ struct Limiter
 struct Filter
 {
     float a1 = 1.0f, a2 = 0.0f, a3 = 0.0f, m0 = 1.0f, m1 = 0.0f, m2 = 0.0f;
-    float s1[2] = {}, s2[2] = {};
+    alignas(16) float s1[2] = {}, s2[2] = {};
     void clear() { s1[0] = s1[1] = s2[0] = s2[1] = 0.0f; }
     void set(float hertz, bool high, float rate)
     {
@@ -176,16 +189,13 @@ struct Filter
         m1 = high ? -k : 0.0f;
         m2 = high ? -1.0f : 1.0f;
     }
-    REENCODE_INLINE void run(float* f)
+    REENCODE_INLINE Pair run(Pair x)
     {
-        for (int i = 0; i < 2; ++i)
-        {
-            const float x = f[i], v3 = x - s2[i];
-            const float v1 = a1 * s1[i] + a2 * v3, v2 = s2[i] + a2 * s1[i] + a3 * v3;
-            s1[i] = 2.0f * v1 - s1[i];
-            s2[i] = 2.0f * v2 - s2[i];
-            f[i] = m0 * x + m1 * v1 + m2 * v2;
-        }
+        const Pair one = pairOf(s1), two = pairOf(s2), v3 = minus(x, two);
+        const Pair v1 = plusTimes(times(one, a1), v3, a2), v2 = plusTimes(plusTimes(two, one, a2), v3, a3);
+        keep(s1, minus(plus(v1, v1), one));
+        keep(s2, minus(plus(v2, v2), two));
+        return plusTimes(plusTimes(times(x, m0), v1, m1), v2, m2);
     }
 };
 
