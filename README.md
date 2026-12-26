@@ -11,7 +11,7 @@ loop that goes past 100 %.
 It has the controls of a well-known 12-bit effect plug-in and follows that plug-in's public documentation
 ([credits](THIRD_PARTY.md)). The code, the panel and the thirty programs are new.
 
-**Status:** version 0.1.0 has not run on an SP-16 yet.
+**Status:** version 0.1.0 passes its tests on a Mac and on an emulated SP-16 processor. It has not run on an SP-16 yet.
 
 ![The code page](docs/panel/code.png)
 
@@ -211,8 +211,20 @@ thread sanitizers.
 
 ## Cost
 
-`tools/cost.sh plugin` counts the instructions of each block for every program, every core and the panel, on an emulated
-Cortex-A9. How long that takes on an SP-16 is not measured yet.
+Instructions for a block of 64 frames at 44.1 kHz, counted on an emulated Cortex-A9 with `tools/cost.sh` (version 0.1.0). How
+long that takes on an SP-16 is not measured yet.
+
+| What plays | Instructions a block |
+| --- | --- |
+| The thirty programs | 36,000 to 84,000 |
+| The fastest clock with the filter and feedback on: seq, vox | up to 112,000 |
+| The same: cpu | up to 130,000 |
+| The same: bit, tap | up to 162,000 |
+| The same: pit, usr (a formula of 47 characters), rng | up to 199,000 |
+| The block in which a bounce ends | up to 211,000 |
+| A silent track | 2,000 |
+
+FREQ costs the most: a clock of 44.1 kHz takes about half of what the fastest one does.
 
 [docs/design.md](docs/design.md) explains how it works, what is documented and what is a guess.
 

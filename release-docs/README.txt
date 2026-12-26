@@ -87,6 +87,7 @@ Good to know
   while it is protected.
 
 Status
-  Tested on a desktop computer. Not yet run on an SP-16.
+  Tested on a desktop computer and on an emulated SP-16 processor. Not
+  yet run on an SP-16.
 
 Licences are in LICENSES.txt.
