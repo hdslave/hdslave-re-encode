@@ -215,20 +215,19 @@ thread sanitizers.
 
 ## Cost
 
-Instructions for a block of 64 frames at 44.1 kHz, counted on an emulated Cortex-A9 with `tools/cost.sh`. These are the numbers of
-the first build of 0.1.0, before the cores were made faster. How long that takes on an SP-16 is not measured yet.
+Instructions for a block of 64 frames at 44.1 kHz, counted on an emulated Cortex-A9 with `tools/cost.sh` (version 0.1.0). How
+long that takes on an SP-16 is not measured yet.
 
 | What plays | Instructions a block |
 | --- | --- |
-| The thirty programs | 36,000 to 84,000 |
-| The fastest clock with the filter and feedback on: seq, vox | up to 112,000 |
-| The same: cpu | up to 130,000 |
-| The same: bit, tap | up to 162,000 |
-| The same: pit, usr (a formula of 47 characters), rng | up to 199,000 |
-| The block in which a bounce ends | up to 211,000 |
+| The thirty programs | 28,000 to 67,000 |
+| The fastest clock with the filter and feedback on: seq, vox | up to 84,000 |
+| The same: cpu, bit, tap, rng | up to 97,000 |
+| The same: pit, usr (a formula of 47 characters) | up to 133,000 |
+| The block in which a bounce ends | up to 210,000 |
 | A silent track | 2,000 |
 
-FREQ costs the most: a clock of 44.1 kHz takes about half of what the fastest one does.
+FREQ costs the most: a clock of 44.1 kHz takes about 60 % of what the fastest one does.
 
 [docs/design.md](docs/design.md) explains how it works, what is documented and what is a guess.
 
