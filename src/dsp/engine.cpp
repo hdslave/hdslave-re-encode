@@ -123,7 +123,7 @@ template <int one, int two> struct Engine::Cpu
         }
         else if (one >= kIsPlace)
         {
-            if ((at / Formula::kLanes | e.cycle_ << 12 & kKnown) != e.groupOf_)
+            if ((at / Formula::kLanes | (e.cycle_ << 12 & kKnown)) != e.groupOf_)
                 e.newGroup(at);
             formula = e.group_[at % Formula::kLanes];
             if (one == kIsPlace)
