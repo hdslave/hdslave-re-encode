@@ -11,8 +11,7 @@ loop that goes past 100 %.
 It has the controls of a well-known 12-bit effect plug-in and follows that plug-in's public documentation
 ([credits](THIRD_PARTY.md)). The code, the panel and the thirty programs are new.
 
-**Status:** version 0.1.0 passes its tests on a Mac. Its first build passed on an emulated SP-16 processor too. The faster cores
-and the fixes since then have still to be run there. It has not run on an SP-16 yet.
+**Status:** version 0.1.0 passes its tests on a Mac and on an emulated SP-16 processor. It has not run on an SP-16 yet.
 
 ![The code page](docs/panel/code.png)
 
