@@ -60,12 +60,15 @@ of the original.
 - **seq** and **vox** read each hex digit as a step of an eighth of the cycle.
 - **tap** adds up to sixteen echoes a side. The sum is divided by the square root of their number, and the feedback by the
   same, so a wall of echoes is about as loud as one. A room's reflections have times without a common divisor, and every
-  second one is turned over.
+  second one is turned over. Each side does that for itself.
 - **rng** counts its oscillators from the ticks since the start of the song, so a loop rings the same way each time.
 - **pit** plays two overlapping grains with a smooth window. The grains start where the ticks say, at random places only with
-  JIT. A pitch goes up to three octaves each way.
+  JIT. A pitch goes up to three octaves each way. The two voices of DUO are 3 dB down each, or 6 dB if both have the same
+  pitch, and so is what they send into the feedback.
 - **vox** runs three formant filters a side at twice the sample rate, with averages from phonetics books. The mouth moves in
-  about a fiftieth of a second. BUZ and WHI follow the level of the sound, so they are silent when it is.
+  about a fiftieth of a second. BUZ and WHI follow the level of the sound, so they are silent when it is. A mouth is
+  louder at its formants than the sound that goes in, up to five times with some pairs of instructions. The feedback is turned
+  down by what was measured for each pair, so that it ends below 100 % as with the other cores.
 - **usr** compiles its formula to at most 40 steps when it changes, and works them out for 16 ticks at a time. Numbers have 32
   bits and wrap, division by zero gives zero, and a formula that would cost too much is refused while it is typed. GEN follows
   the level of the sound that comes in.
@@ -95,6 +98,13 @@ With SYNC, the clock's place is worked out from the song's position every 16 fra
 place in the memory, after a stop or a jump too. Small differences to the host's clock are caught up without a jump. A clock
 that would have to run faster than 352.8 kHz runs at half the speed, or a quarter, and the times on the cards follow.
 
+A jump by whole cycles is none. The count of cycles goes on, so in a loop of one bar the steps of seq that play every second
+or fourth cycle still do. RESET, or a note with KEYS at RESTART, cannot move the place while a song plays with SYNC on: the
+song puts it back.
+
+SUB takes ticks away from the address in cpu and usr. With REVERSE the writer runs towards that place, so the echo comes almost
+a whole cycle late, and the line under the instruction says so. In the other cores SUB is a delay in both directions.
+
 ## The analog parts
 
 The two soft clippers run at twice the sample rate, and each value they give is the mean of the curve over the way since the
@@ -110,12 +120,15 @@ standstill or a protected memory could push the loop to one side.
 
 Rounding to 12 bits would keep the last steps of an echo going round for ever: 80 % of one step rounds to one step again.
 While the input is silent and the feedback below 100 %, what comes back is rounded towards zero, so it dies away and the
-plug-in can sleep.
+plug-in can sleep. RESET ends a loop past 100 % too: it clears the filters and the curves as well as the memory.
 
 The treble lift would keep a ring at half the sample rate alive in the loop, so what comes back passes a gentle low-pass that
 takes that one frequency out. With a clock below about 30 kHz the steps of the hold overshoot a little on each round. There
-some settings go on by themselves from about 90 % feedback, and a few from 80 %. That is left as it is: it is one of the
-sounds such an effect is for, and FEEDBACK or RESET ends it.
+some settings go on by themselves from about 90 % feedback, and a few from 80 %. Instructions that hold places or play a small
+part again and again do the same at any clock: some words of MUL and of seq go on from about 65 %, and some formulas may.
+In bit, a flipped or added bit makes loud out of quiet, so most of its words go on with any feedback at all.
+That is left as it is: it is one of the sounds such an effect is for, and FEEDBACK or RESET ends it. The host is told of no
+end in these cases.
 
 An input sample that is not a number, or louder than any sound could be, counts as silence. Otherwise it would stay in the
 loop for good.

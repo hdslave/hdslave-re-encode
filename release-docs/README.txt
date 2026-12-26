@@ -65,12 +65,15 @@ Other controls
   FREQ      The clock. Slow ones sound dark and gritty.
   SYNC, CYCLE  Fit the memory to the song.
   PROTECT   Stops writing: what is in the memory repeats.
-  RESET     Back to the start. The selector's push does the same.
+  RESET     Back to the start, and the memory is emptied unless it is
+            protected. The selector's push does the same. In a song
+            that plays with SYNC on, the place stays with the song.
   BOUNCE    Records one cycle of the result into the memory, to cut it
             up again. UNDO goes back.
   INPUT, OUTPUT  Each drives a soft clipper.
   FILTER    Low-pass to the left, high-pass to the right.
-  FEEDBACK  Up to 110 %. Watch your ears.
+  FEEDBACK  Up to 110 %. Watch your ears. Turned down, or with RESET,
+            every loop ends.
 
 Playing it with notes
   KEYS, on the CLOCK page: BITS flips bits, FREQ plays the clock like

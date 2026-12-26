@@ -25,7 +25,8 @@ It has the controls of a well-known 12-bit effect plug-in and follows that plug-
 6. Tap **protect** to stop writing. What is in the memory repeats, and the instructions now cut up a loop. It goes on after
    STOP too. Tap **protect** again to let it end.
 
-The selector's push is **RESET**: the memory starts again from its first place, empty unless it is protected.
+The selector's push is **RESET**: the memory starts again from its first place, empty unless it is protected. While a song plays
+with sync on, the song says where in the memory it is. RESET empties it then and does not move it.
 
 ## The panel
 
@@ -112,10 +113,10 @@ The line under each instruction says what it does now, in notes, times or semito
 | `and 2000` or `osc 4080 sub e0e8` | sets the instructions |
 | `core tap` | takes another core |
 | `= t*(t>>8&a)` | writes a formula, and takes the usr core |
-| `mix 40`, `fb 60`, `freq 6000`, `sync dotted`, `cycle 1/2`, `filter`, `keys bits` | sets a control, or shows it without a value |
+| `mix 40`, `fb 60`, `freq 6000`, `sync dotted`, `cycle 1/2`, `filter`, `keys bits` | sets a control, or shows it without a value. Four hex digits after `mix` are for the operator of vox |
 | `go b3` or `b3` | takes a program |
 | `name glass bottom` | names the program |
-| `ls`, `load 2` | lists the bank files, loads one |
+| `ls`, `ls 2`, `load 2` | lists the bank files, shows the second page of them, loads the second file |
 | `show` | shows the whole program |
 | `rnd bits copy paste clr undo redo bounce wipe reset` | one word each. `wipe` empties the memory |
 
@@ -131,14 +132,17 @@ the cycles, `a` and `b` are the two operands, with `+ - * / % & | ^ ~ << >> < > 
 - **Sync** fits the memory to the song: straight, dotted or triplet, with **cycle** from 8/1 to 1/8. While the song plays,
   the same place in the bar is always the same place in the memory. If the clock would have to run faster than it can, the
   memory lasts twice as long instead.
-- **Reverse** counts backwards. **Protect** stops writing. **Reset** goes back to the first place whenever it changes.
+- **Reverse** counts backwards. **Protect** stops writing. **Reset** goes back to the first place whenever it changes,
+  and empties a memory that is not protected.
 - **Bounce** records what the core makes for one whole cycle and puts it into the memory: protected, on the cpu core, with
   both instructions at NOP. Then you can cut up the result. **Undo** brings the old memory and the instructions back.
 - **Input** and **output** go from −54 to +54 dB, finest around the middle, each into a soft clipper.
 - **Limiter** holds the level before the clipper. With it off, a loud input is crushed.
 - **Filter** is a low-pass to the left and a high-pass to the right. Its place is before the memory, in the feedback only, or
   after the memory.
-- **Feedback** goes to 110 %. **Flip** swaps the sides on each round, **invert** turns the phase over.
+- **Feedback** goes to 110 %. Below 100 % a sound dies away. Two things can go on by themselves much earlier: bit, which makes
+  loud out of quiet, and instructions that play a small part again and again. Turning feedback down, or RESET, ends them.
+  **Flip** swaps the sides on each round, **invert** turns the phase over.
 - **Mix** goes from dry to wet. The dry sound takes the same small delay as the wet one, so the two add up without a comb.
 
 ## Programs
