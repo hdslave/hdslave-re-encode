@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // Checks the engine: every instruction against a plain model of it, delays to the bit, the clock against the song, the
 // memory, and that nothing depends on the size of the blocks.

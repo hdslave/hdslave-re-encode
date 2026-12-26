@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The formula of the USR core: whole numbers of 32 bits, with C's operators and their order.
 //   t  the place of the clock, 0 .. 65535        n  how often it went round

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // Four floats at a time: NEON where there is one (the SP-16, Apple silicon), plain loops elsewhere. Every operation is a
 // separate multiply or add in both versions, so both give the same bits for ordinary numbers. REENCODE_SCALAR asks for the

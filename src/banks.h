@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // Bank files: thirty programs as text, in the format of the effect that docs/design.md names. They are read, never
 // written, from Presets/re-encode/ beside the folder Plugins. Presets/ is the player's: an update of the plug-in

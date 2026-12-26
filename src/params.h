@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The parameters. Projects store a parameter's id, which is its place in this list plus one: add new ones at the end,
 // and add new choices to the end of a list of choices.

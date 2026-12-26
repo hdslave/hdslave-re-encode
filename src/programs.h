@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The programs that come with the plug-in: the first contents of its 30 places, and its bundled presets.
 #pragma once

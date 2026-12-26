@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The engine: a memory of 65,536 stereo frames of 12 bits, a clock that steps through it, and a core that turns two
 // instructions into what the converter plays at each tick. The first core, CPU, moves the places the memory is read from;

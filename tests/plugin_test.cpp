@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The plug-in as a host sees it.
 //   re-encode-plugin-test re-encode.clap                  the test

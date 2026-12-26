@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The engine once more, without NEON, under another name: dsp_test.cpp compares the two.
 #define REENCODE_SCALAR

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // Scenes for tools/cost.sh: without an argument their names, with one that scene, 64 frames at a time between two markers.
 #include "dsp/engine.h"

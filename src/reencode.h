@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The plug-in: hands the host's audio, notes, tempo and parameters to the engine, keeps the thirty programs, and saves
 // them and a protected memory with the project.

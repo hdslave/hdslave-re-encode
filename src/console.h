@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The console of the panel: a line that is typed, what it answered, and the commands. [main]
 #pragma once

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // One tick of the clock, for every core: the input goes into the memory, the core says what the converter holds from then
 // on. Only engine.cpp and cores.cpp use this.

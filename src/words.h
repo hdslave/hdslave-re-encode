@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // What the numbers mean, in words: the names of the cores and of their operators, the comment beside an instruction, and
 // the pages of the console's manual.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The whole plug-in under tools/cost.sh, which counts the instructions between bench_begin and bench_end: each program for
 // 64 frames, what costs more than usual in one block, a silent track, and the panel.

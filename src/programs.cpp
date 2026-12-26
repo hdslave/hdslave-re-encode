@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The thirty programs, and how a host finds them as presets. They live inside the .clap, so the preset-discovery provider
 // declares one location of kind PLUGIN (no path), lists each one with its key, and names the plug-in it belongs to.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The cores beside the first one. Each gives the same thirty-two bits another meaning; the memory, the clock, the converter
 // and everything analog stay as they are. What the numbers mean for the player is in words.cpp and in the README.

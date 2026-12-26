@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The parts around the memory: half-band filters to twice the sample rate and back, the soft clipper that runs between
 // them, the limiter and the filter. All of them work on one stereo frame at a time, because the feedback runs through them.

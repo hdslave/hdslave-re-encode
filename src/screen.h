@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The plug-in's page, in letters and blocks of one size: what plays, the memory with its three heads, and below them the
 // page of the open tab. CODE has the two instructions bit by bit, CLOCK the clock, SIGNAL the way of the sound, BANK the

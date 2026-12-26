@@ -239,5 +239,6 @@ If re:encode is useful to you, you can support its development at <https://ko-fi
 
 ## Licence
 
-MIT, see [LICENSE.txt](LICENSE.txt). [THIRD_PARTY.md](THIRD_PARTY.md) names the work by others that re:encode draws on.
+hdslave Plug-in License 1.0, see [LICENSE.txt](LICENSE.txt). [THIRD_PARTY.md](THIRD_PARTY.md) names the work by others that
+re:encode draws on, and the parts under other licences.
 "TORAIZ" and "SP-16" are names of their owners' products. re:encode is an independent project.
