@@ -75,7 +75,7 @@ instructions mean. An operand is four hex digits, the same sixteen bits that the
 quarter, the third an eighth, and so on. `and 8000` plays the first half twice. `xor 4000` swaps every two quarters.
 `xor 1fff` plays every eighth backwards.
 
-**Delays and depths** use an exponential scale: 10 (hex) more is twice as long. With the memory as long as one bar:
+**Delays and depths** use an exponential scale: from `80` up, 10 (hex) more is twice as long. With the memory as long as one bar:
 
 | Byte | f0 | e8 | e0 | d8 | d0 | c0 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -132,10 +132,13 @@ the cycles, `a` and `b` are the two operands, with `+ - * / % & | ^ ~ << >> < > 
 - **Sync** fits the memory to the song: straight, dotted or triplet, with **cycle** from 8/1 to 1/8. While the song plays,
   the same place in the bar is always the same place in the memory. If the clock would have to run faster than it can, the
   memory lasts twice as long instead.
-- **Reverse** counts backwards. **Protect** stops writing. **Reset** goes back to the first place whenever it changes,
+- **Reverse** counts backwards. The place of the clock then holds the oldest sound, so what has no delay of its own comes a
+  whole cycle late. **Protect** stops writing. **Reset** goes back to the first place whenever it changes,
   and empties a memory that is not protected.
 - **Bounce** records what the core makes for one whole cycle and puts it into the memory: protected, on the cpu core, with
-  both instructions at NOP. Then you can cut up the result. **Undo** brings the old memory and the instructions back.
+  both instructions at NOP. Then you can cut up the result. **Undo** brings the old memory and the instructions back. In
+  silence it waits for the first sound. Once it runs, it goes on to its end, also when the sound has died away. A jump of the
+  song starts it over, so with sync on the song has to play a whole cycle without one.
 - **Input** and **output** go from −54 to +54 dB, finest around the middle, each into a soft clipper.
 - **Limiter** holds the level before the clipper. With it off, a loud input is crushed.
 - **Filter** is a low-pass to the left and a high-pass to the right. Its place is before the memory, in the feedback only, or
@@ -149,8 +152,9 @@ the cycles, `a` and `b` are the two operands, with `+ - * / % & | ^ ~ << >> < > 
 
 All thirty programs can be edited and are saved with the project, as they stand. Changing to another one keeps what you did
 to the last. On **bank**: **copy** and **paste** a program, **rnd** writes two new instructions, **bits** only new operands,
-**clr** makes a program do nothing, and **undo** and **redo** take back what was done on the panel. Turning an encoder is not
-part of undo.
+**clr** makes a program do nothing. **Undo** and **redo** go through the changes that the panel and the console made to a
+program, a bounce, a wipe and a bank file. Encoders, **protect**, **keys**, **reset** and the choice of a program are not part of
+them.
 
 The programs are also the plug-in's presets. A preset puts one program back in its place as it came and chooses it.
 DriftOS loads a preset into a fresh copy of the plug-in, so the other programs start over too. To move between programs you
@@ -220,11 +224,12 @@ long that takes on an SP-16 is not measured yet.
 
 | What plays | Instructions a block |
 | --- | --- |
-| The thirty programs | 28,000 to 67,000 |
-| The fastest clock with the filter and feedback on: seq, vox | up to 84,000 |
-| The same: cpu, bit, tap, rng | up to 97,000 |
-| The same: pit, usr (a formula of 47 characters) | up to 133,000 |
-| The block in which a bounce ends | up to 210,000 |
+| The thirty programs | 24,000 to 60,000 |
+| The fastest clock with the filter and feedback on: seq, vox | up to 77,000 |
+| The same: cpu, bit, tap, rng | up to 92,000 |
+| The same: pit, usr (a formula of 47 characters) | up to 119,000 |
+| Reverse at the fastest clock (engine: cpu to pit) | 104,000 to 139,000 |
+| Recording a bounce (every block, engine: cpu to pit) | 117,000 to 151,000 |
 | A silent track | 2,000 |
 
 FREQ costs the most: a clock of 44.1 kHz takes about 60 % of what the fastest one does.

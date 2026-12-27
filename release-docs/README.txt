@@ -48,8 +48,9 @@ The second
   MSK  Uses the first one only in some eighths of the memory.
   SUB  An echo: high is the left delay, low the right one.
 
-  Delays: 10 (hex) more is twice as long. With the memory as long as
-  a bar, F0 is 1/2, E8 3/8, E0 1/4, D8 3/16, D0 1/8 and C0 1/16.
+  Delays: from 80 up, 10 (hex) more is twice as long. With the memory
+  as long as a bar, F0 is 1/2, E8 3/8, E0 1/4, D8 3/16, D0 1/8 and
+  C0 1/16.
 
 The console
   TTY has a line to type on. HELP lists the commands, MAN and a core

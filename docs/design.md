@@ -61,7 +61,8 @@ of the original.
 - **tap** adds up to sixteen echoes a side. The sum is divided by the square root of their number, and the feedback by the
   same, so a wall of echoes is about as loud as one. A room's reflections have times without a common divisor, and every
   second one is turned over. Each side does that for itself.
-- **rng** counts its oscillators from the ticks since the start of the song, so a loop rings the same way each time.
+- **rng** counts its oscillators from the ticks since the start of the song, so a song rings the same way each time it is
+  played from there. In a loop of whole cycles the rings go on.
 - **pit** plays two overlapping grains with a smooth window. The grains start where the ticks say, at random places only with
   JIT. A pitch goes up to three octaves each way. The two voices of DUO are 3 dB down each, or 6 dB if both have the same
   pitch, and so is what they send into the feedback.
@@ -103,7 +104,8 @@ or fourth cycle still do. RESET, or a note with KEYS at RESTART, cannot move the
 song puts it back.
 
 SUB takes ticks away from the address in cpu and usr. With REVERSE the writer runs towards that place, so the echo comes almost
-a whole cycle late, and the line under the instruction says so. In the other cores SUB is a delay in both directions.
+a whole cycle late, and the line under the instruction says so. In the other cores SUB is a delay in both directions. The
+place of the clock itself holds the oldest sound then, so what is read without any delay is a whole cycle old.
 
 ## The analog parts
 
@@ -119,8 +121,8 @@ standstill or a protected memory could push the loop to one side.
 ## Echoes that end
 
 Rounding to 12 bits would keep the last steps of an echo going round for ever: 80 % of one step rounds to one step again.
-While the input is silent and the feedback below 100 %, what comes back is rounded towards zero, so it dies away and the
-plug-in can sleep. RESET ends a loop past 100 % too: it clears the filters and the curves as well as the memory.
+While the input is silent, or too quiet for a step of its own, and the feedback below 100 %, what comes back is rounded
+towards zero. So it dies away, and with a silent input the plug-in can sleep. RESET ends a loop past 100 % too: it clears the filters and the curves as well as the memory.
 
 The treble lift would keep a ring at half the sample rate alive in the loop, so what comes back passes a gentle low-pass that
 takes that one frequency out. With a clock below about 30 kHz the steps of the hold overshoot a little on each round. There
@@ -141,8 +143,9 @@ far less than one place.
 
 ## Emptying the memory
 
-RESET marks all 128 stretches of the memory as empty, and each is cleared when it is first needed, two in every 16 frames
-otherwise. A reset costs no more than any other moment.
+RESET marks those of the 128 stretches of the memory that have sound in them as empty. Each is cleared when it is first
+needed, two in every 16 frames otherwise. Most programs then clear a few in a block. One that reads all over the memory at a
+fast clock may clear all of them in the first.
 
 ## Programs
 
@@ -163,7 +166,9 @@ waits in the queue. So the panel never shows one program's name over another's v
 A host may still have older values on their way when it loads a project. It therefore hears again of each parameter that an
 event has named since the load before. A value that the host sends itself is always newer than a report that waits.
 
-A step lock of the host on one parameter changes the sound for as long as the host says, and is not stored in the program.
+A step lock of the host on one parameter changes the sound for as long as the host says. Because DriftOS sends step locks
+as ordinary parameter changes, a lock held across a program change is stored in the program it was on; panel undo takes
+back only what its own step changed.
 
 ## State
 
