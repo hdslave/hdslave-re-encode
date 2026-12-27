@@ -11,6 +11,10 @@ loop that goes past 100 %.
 It has the controls of a well-known 12-bit effect plug-in and follows that plug-in's public documentation
 ([credits](THIRD_PARTY.md)). The code, the panel and the thirty programs are new.
 
+[**Download re:encode 0.1.0 for the SP-16**](https://github.com/hdslave/hdslave-re-encode/releases/download/v0.1.0/re-encode-0.1.0-SP-16.zip)
+· [Release notes](https://github.com/hdslave/hdslave-re-encode/releases/tag/v0.1.0)
+· [SHA-256](https://github.com/hdslave/hdslave-re-encode/releases/download/v0.1.0/SHA256SUMS.txt)
+
 **Status:** version 0.1.0 passes its tests on a Mac and on an emulated SP-16 processor. It has not run on an SP-16 yet.
 
 ![The code page](docs/panel/code.png)
@@ -187,7 +191,7 @@ The thirty programs take about 7 KB. While protect is on, the memory is saved to
 
 ## Install
 
-Take the SP-16 ZIP, unzip it on your computer, and drag `re-encode.clap` and the `re-encode` folder into the `Plugins` folder
+Take [`re-encode-0.1.0-SP-16.zip`](https://github.com/hdslave/hdslave-re-encode/releases/download/v0.1.0/re-encode-0.1.0-SP-16.zip), unzip it on your computer, and drag `re-encode.clap` and the `re-encode` folder into the `Plugins` folder
 at the root of the stick.
 
 ## Build and test
