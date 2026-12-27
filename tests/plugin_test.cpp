@@ -8,6 +8,8 @@
 //   re-encode-plugin-test re-encode.clap --render FOLDER  the programs on a drum pattern and chords, as WAV files
 #include "host.h"
 
+#include "../src/font.h"
+
 #include <csignal>
 #include <iterator>
 #include <sys/resource.h>
@@ -62,6 +64,41 @@ void typeLine(Plugin& p, const std::string& line)
         letter(p, c);
     letter(p, '\n');
 }
+
+// What is written at a place of the picture, read back dot by dot: up to `most` letters of `dot` pixels, until a cell shows
+// something that is no letter. A letter has one colour, and nothing else in its cell has that one.
+std::string written(Picture& picture, int x, int y, int most, int dot = 2)
+{
+    std::string s;
+    for (; most-- > 0 && x + reencode::kGlyphWide * dot <= kW; x += reencode::kGlyphWide * dot)
+    {
+        uint8_t rows[reencode::kGlyphTall] = {};
+        const uint32_t ground = *picture.at(x, y + (reencode::kGlyphTall - 1) * dot); // nothing hangs down as far as that on the left
+        uint32_t ink = ground;
+        bool clean = true;
+        for (int r = 0; r < reencode::kGlyphTall; ++r)
+            for (int c = 0; c < reencode::kGlyphWide; ++c)
+                for (int k = 0; k < dot * dot; ++k)
+                {
+                    const uint32_t here = *picture.at(x + c * dot + k % dot, y + r * dot + k / dot);
+                    if (here == ground)
+                        continue;
+                    clean = clean && (ink == ground || ink == here);
+                    ink = here;
+                    rows[r] = static_cast<uint8_t>(rows[r] | 1u << c);
+                }
+        int letter = 0;
+        while (letter < 95 && std::memcmp(rows, reencode::kGlyph[letter], sizeof rows))
+            ++letter;
+        if (! clean || letter == 95)
+            break;
+        s += static_cast<char>(' ' + letter);
+    }
+    while (! s.empty() && s.back() == ' ')
+        s.pop_back();
+    return s;
+}
+std::string commentOf(Picture& picture, int slot) { return written(picture, 29, 64 + slot * 70 + 49, 53); } // of CODE
 
 constexpr double kRate = 44100.0;
 
@@ -1714,6 +1751,43 @@ void testSleep()
     p.set("Write Protect", 0.0);
     p.run(8192, {});
     check(tail->get(p.p) < 44100 * 60, "with one");
+    // What comes late is heard with a host that goes by the tail, whatever was turned since that was read.
+    for (const int program : {0, 1, 5, 12, 20, 26})
+        for (const bool protect : {false, true})
+        {
+            Plugin x, y;
+            Audio one, two;
+            for (Plugin* q : {&x, &y})
+            {
+                q->byTail = q == &y;
+                q->activate();
+                q->set("Program", program);
+                q->run(6400, {});
+                q->set("Sync", 1);
+                q->set("Cycle", protect ? 1 : 0); // 8 s, or 16
+                q->run(6400, {});
+                const int64_t from = q->now;
+                q->run(64 * 200, [from](int64_t f, float& l, float& r) { l = r = f - from < 4000 ? 0.7f * std::sin(static_cast<float>(f) * 0.05f) : 0.0f; });
+                if (protect)
+                    q->set("Write Protect", 1);
+                (q == &x ? one : two) = q->run(44100 * 18, {});
+            }
+            check(difference(one, two) == 0.0, "program " + std::to_string(program) + (protect ? ", protected" : "") + ": a host that goes by the tail loses " + text(difference(one, two)) + " of " + text(one.peak()));
+        }
+    {
+        // And such a host does spare it in the end, hears nothing of the tail while nothing changes, and little with a turn
+        Plugin q;
+        q.byTail = true;
+        q.obeySleep = false;
+        q.activate();
+        q.run(44100 * 2, music);
+        q.host.tails = 0;
+        q.tailsSeen = 0;
+        q.run(44100 * 4, music);
+        check(q.host.tails == 0, std::to_string(static_cast<int>(q.host.tails)) + " calls about the tail while a song plays");
+        q.run(44100 * 40, {});
+        check(q.spared > 0, "the tail has an end");
+    }
     // A track that is silent costs nothing, even while the song turns its knobs.
     Plugin t;
     t.activate();
@@ -1990,6 +2064,150 @@ void testPanel()
     settle();
     check(sound(q) == random, "the program from before is as it was");
     q.screen->on_close(q.p);
+}
+
+// What the panel says, read off the picture, and what it does for a finger and the selector.
+void testWords()
+{
+    Plugin p;
+    p.activate();
+    p.screen->on_open(p.p, kW, kH);
+    p.run(640, music);
+    sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
+    Picture now, whole;
+    const auto draw = [&](Picture& to, bool all) {
+        auto s = to.surface();
+        p.screen->render(p.p, &s, all, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+    };
+    const auto says = [&](int slot, const std::string& want, const char* what) {
+        p.run(640, music);
+        draw(now, true);
+        const std::string got = commentOf(now, slot);
+        check(got == want, std::string(what) + " says \"" + got + "\" and not \"" + want + "\"");
+    };
+    const auto program = [&](std::initializer_list<std::pair<const char*, double>> list) {
+        for (const auto& [name, v] : list)
+            p.set(name, v);
+    };
+    openPage(p, kCodeTab);
+    program({{"Sync", 0}, {"Freq", 0.5 + std::log2(65536.0 / 44100.0) / 6.0}}); // a place is a second in 65,536
+    p.run(44100, music);
+    program({{"Core", 3}, {"Operator 1", 1}, {"1 High", 0x88}, {"1 Low", 0x88}});
+    says(0, "left: 4 echoes, steps of 62ms", "four taps");
+    program({{"1 High", 0x01}, {"1 Low", 0}});
+    says(0, "left: 1 echo, steps of 62ms", "one tap");
+    program({{"Operator 1", 4}});
+    says(0, "left: 1 reflection", "one reflection");
+    program({{"Core", 0}, {"Operator 1", 0}, {"Operator 2", 2}, {"2 High", 0x40}, {"2 Low", 0}});
+    says(1, "trades 250ms", "XOR");
+    program({{"2 High", 0xc0}});
+    says(1, "left trades 250ms, right trades 250ms", "XOR with the top bit"); // which is for the right side alone
+    program({{"2 High", 0xff}, {"2 Low", 0xff}});
+    says(1, "left backwards in 500ms, right backwards in 1.00s", "XOR with all bits");
+    program({{"2 High", 0x80}, {"2 Low", 0}});
+    says(1, "right trades 500ms", "XOR with nothing but the top bit");
+    // Backwards the place of the clock holds the oldest sound, a whole cycle of it.
+    program({{"Reverse", 1}, {"Operator 2", 4}, {"2 High", 0x00}, {"2 Low", 0xf0}});
+    says(1, "delay 1.00s | 500ms", "SUB backwards");
+    program({{"Core", 4}, {"2 High", 0x00}, {"2 Low", 0xe0}});
+    says(1, "delay 1.00s | 250ms", "SUB of rng backwards");
+    program({{"Core", 5}});
+    says(1, "delay 0.0ms | 250ms", "SUB of pit backwards");
+    program({{"Reverse", 0}});
+    program({{"Core", 6}, {"Operator 1", 0}, {"Operator 2", 1}, {"2 High", 0x12}, {"2 Low", 0x34}});
+    says(1, "a buzz, no mouth", "a voice without its mouth"); // whose digits do nothing
+    const auto status = [&] { return written(now, 8 + 722 - 14 * 12, 5, 12); };
+    program({{"Freq", 0.0}, {"Core", 0}});
+    p.run(6400, music);
+    draw(now, true);
+    check(status().find("clock") == std::string::npos && status().find("0hz") != std::string::npos, "a clock that stands says so: " + status());
+
+    // Whatever a page shows is painted again when it changes.
+    for (int page = 0; page < 5; ++page)
+        for (const bool list : {false, true})
+        {
+            if (list && page != kCodeTab)
+                continue;
+            for (uint32_t i = 0; i < p.params->count(p.p); ++i)
+            {
+                clap_param_info_t info{};
+                p.params->get_info(p.p, i, &info);
+                program({{"Program", 0}, {"Core", 0}, {"Sync", 0}, {"Freq", 0.5}, {"Operator 2", 4}, {"2 High", 0xe0}, {"2 Low", 0xc8}, {"Reverse", 0}, {"Notes", 0}});
+                p.run(6400, {}); // until the clock is there
+                openPage(p, page);
+                if (list)
+                    barKey(p, kCoreKey);
+                p.run(64, {});
+                for (int k = 0; k < 90; ++k) // the meters come down
+                    draw(now, k == 0);
+                p.set(info.name, info.default_value == info.max_value ? info.min_value : info.max_value);
+                p.run(64, {});
+                draw(now, false);
+                for (int k = 0; k < 90; ++k)
+                    draw(now, false);
+                draw(whole, true);
+                int wx = 0, wy = 0;
+                check(now.same(whole, &wx, &wy), std::string(info.name) + " changes page " + std::to_string(page) + " at " + std::to_string(wx) + ", " + std::to_string(wy));
+            }
+        }
+
+    // The encoders are those of the page, however it was reached. TTY has none, so they stay as they were.
+    for (const int from : {kClockTab, kSignalTab})
+    {
+        openPage(p, from);
+        check(p.host.suggested == from, "the encoders of a tab");
+        barKey(p, kCoreKey);
+        check(p.host.suggested == kCodeTab, "the key for the cores shows CODE, and its encoders: " + std::to_string(p.host.suggested));
+        openPage(p, from);
+        openPage(p, kTtyTab);
+        check(p.host.suggested == from, "TTY keeps the encoders of the page before: " + std::to_string(p.host.suggested));
+        p.screen->on_close(p.p);
+        p.screen->on_open(p.p, kW, kH);
+        check(p.host.suggested == from, "also when it is opened again: " + std::to_string(p.host.suggested));
+    }
+
+    // A name that is too long for its cell says so.
+    typeLine(p, "go b0");
+    typeLine(p, "name ab cdefghijklmnopqr");
+    openPage(p, kBankTab);
+    p.run(64, {});
+    draw(now, true);
+    const std::string upper = written(now, 78, 65 + 26, 9), lower = written(now, 78, 65 + 46, 9);
+    check(upper == "ab" && lower == "cdefghi..", "a long name: " + upper + " " + lower);
+
+    // The selector turned quickly, and a flick
+    p.set("Program", 4);
+    p.run(64, {});
+    p.screen->selector_turn(p.p, 3);
+    p.run(64, {});
+    check(p.value("Program") == 7.0, "three steps of the selector: " + text(p.value("Program")));
+    p.screen->selector_turn(p.p, -30);
+    p.run(64, {});
+    check(p.value("Program") == 0.0, "back to the first: " + text(p.value("Program")));
+    openPage(p, kSignalTab);
+    p.set("Mix", 0.2);
+    p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 690, 96);
+    p.screen->touch(p.p, SIXTEEN_TOUCH_UP, 755, 96);
+    p.run(64, {});
+    check(p.value("Mix") > 0.3, "a flick turns a knob: " + text(p.value("Mix")));
+    p.set("Mix", 0.2);
+    p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 690, 96);
+    p.screen->touch(p.p, SIXTEEN_TOUCH_UP, 710, 96);
+    p.run(64, {});
+    check(p.value("Mix") == 0.2, "a finger that rests does not: " + text(p.value("Mix")));
+
+    // From the song's clock to a free one of the same speed is one step.
+    program({{"Program", 5}, {"Sync", 3}, {"Cycle", 7}, {"Freq", 0.1}});
+    p.run(640, music);
+    const auto before = sound(p);
+    openPage(p, kClockTab);
+    tap(p, 150, 88);
+    p.run(64, {});
+    check(p.value("Sync") == 0.0 && p.value("Freq") > 0.3, "free, at the speed it had");
+    barKey(p, kUndoKey);
+    p.run(64, {});
+    check(sound(p) == before, "one step back from a free clock");
+    p.screen->on_close(p.p);
 }
 
 // The eight cores: what their operators are called, and the instructions to begin with.
@@ -2420,6 +2638,40 @@ void testBounce()
         c.screen->on_close(c.p);
     }
     {
+        // The memory falls silent while it is being recorded: the recording goes on, and what sounded is in it.
+        Plugin p;
+        p.playing = false;
+        p.activate();
+        p.set("Sync", 0);
+        p.set("Freq", 0.5 + std::log2(8192.0 / 44100.0) / 6.0); // it takes eight seconds
+        p.set("Operator 2", 4);
+        p.set("2 High", 0xf0); // half of them late
+        p.set("2 Low", 0xf0);
+        p.set("Feedback", 0.0);
+        p.set("Mix", 1.0);
+        p.screen->on_open(p.p, kW, kH);
+        p.run(44100 * 2, music);
+        p.run(44100 * 2, {});
+        barKey(p, kBounceKey); // two seconds of sound, and from the sixth on nothing is left in the memory
+        int drawn = 0;
+        for (int i = 0; i < 60; ++i) // the picture shows how far it is
+        {
+            p.host.redraws = 0;
+            Picture picture;
+            auto s = picture.surface();
+            sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
+            p.screen->render(p.p, &s, false, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+            p.run(4410, {});
+            drawn += p.host.redraws > 0 && p.value("Write Protect") == 0.0;
+        }
+        p.run(44100 * 4, {});
+        p.p->on_main_thread(p.p);
+        check(p.value("Write Protect") == 1.0, "a bounce goes on when the sound has ended");
+        check(drawn > 50, "and shows how far it is: " + std::to_string(drawn));
+        check(p.run(44100 * 8, {}).peak() > 0.05, "and what sounded is in it");
+        p.screen->on_close(p.p);
+    }
+    {
         // A project that comes before the sound has heard of the key
         Plugin p;
         prepared(p, false);
@@ -2485,6 +2737,17 @@ void testBounce()
         p.run(640, {});
         check(p.save() == before, "undo fills it again");
         p.screen->on_close(p.p);
+        // A loop that goes on by itself ends with it.
+        Plugin h;
+        h.activate();
+        check(h.preset("howl"), "howl");
+        h.run(44100 * 3, music);
+        h.screen->on_open(h.p, kW, kH);
+        check(h.run(44100 * 4, {}).peak(44100 * 3) > 0.05, "howls");
+        typeLine(h, "wipe");
+        const Audio after = h.run(44100 * 2, {});
+        check(after.peak(44100) < 1.0e-5, "wipe ends a loop: " + text(after.peak(44100)));
+        h.screen->on_close(h.p);
     }
 }
 
@@ -2602,6 +2865,112 @@ void testSteps()
             check(bounced != before && one && sound(p) == before && p.value("Write Protect") == 0.0, std::string("an edit after a bounce, ") + (late ? "at once" : "later") + ": undo goes back in order");
             p.screen->on_close(p.p);
         }
+    }
+    {
+        // UNDO and REDO take back what a step did, and nothing that was turned since.
+        const std::vector<std::pair<const char*, double>> turns = {{"Mix", 1.0}, {"Freq", 0.8}, {"Feedback", 0.9}, {"Limiter", 0.0}};
+        for (int way = 0; way < 5; ++way)
+        {
+            static const char* const kWays[] = {"a bit", "a wipe", "CLR", "a bounce", "a name"};
+            const std::string name = std::string(kWays[way]) + " and UNDO: ";
+            Plugin p;
+            p.playing = false;
+            p.activate();
+            p.set("Sync", 0);
+            for (const char* k : {"Mix", "Freq", "Feedback"})
+                p.set(k, 0.5);
+            p.set("Limiter", 1);
+            p.set("Operator 2", 4);
+            p.run(65536 + 640, music);
+            p.screen->on_open(p.p, kW, kH);
+            const double was = p.value("2 Low"), op = p.value("Operator 2");
+            if (way == 0)
+            {
+                openPage(p, kCodeTab);
+                bitCell(p, 1, 15);
+            }
+            else if (way == 3)
+            {
+                openPage(p, kCodeTab);
+                barKey(p, kBounceKey);
+                p.run(65536 + 1280, music);
+            }
+            else
+                typeLine(p, way == 1 ? "wipe" : way == 2 ? "clr" : "name other");
+            settle(p);
+            std::map<std::string, double> done;
+            for (const char* k : kInPrograms)
+                done[k] = p.value(k);
+            for (const auto& [k, v] : turns)
+                p.set(k, v);
+            settle(p);
+            for (const bool back : {true, false, true})
+            {
+                typeLine(p, back ? "undo" : "redo");
+                settle(p);
+                const std::string what = name + (back ? "undo: " : "redo: ");
+                check(back ? p.value("2 Low") == was && p.value("Operator 2") == op : p.value("2 Low") == done["2 Low"] && p.value("Operator 2") == done["Operator 2"], what + "the step");
+                if (way != 2) // CLR has its own idea of all of these
+                    for (const auto& [k, v] : turns)
+                        check(near(p.value(k), v), what + k + " goes to " + text(p.value(k)));
+            }
+            p.screen->on_close(p.p);
+        }
+        // A lock of the host that was on during the edit is over by then.
+        Plugin p;
+        p.activate();
+        p.set("Mix", 0.4);
+        p.screen->on_open(p.p, kW, kH);
+        openPage(p, kCodeTab);
+        p.set("Mix", 1.0);
+        settle(p);
+        bitCell(p, 1, 15);
+        settle(p);
+        p.set("Mix", 0.4);
+        settle(p);
+        barKey(p, kUndoKey);
+        settle(p);
+        check(near(p.value("Mix"), 0.4), "UNDO brings a lock back: " + text(p.value("Mix")));
+        p.screen->on_close(p.p);
+    }
+    {
+        // An ordinary edit costs no recording, and of those there are four.
+        Plugin p;
+        p.playing = false;
+        p.activate();
+        p.set("Sync", 0);
+        p.set("Freq", 0.5);
+        p.run(65536 + 640, music);
+        p.set("Write Protect", 1);
+        p.run(640, {});
+        const auto recorded = opened(p, p.save()).memory;
+        p.screen->on_open(p.p, kW, kH);
+        const auto line = [&](const char* what) {
+            typeLine(p, what);
+            settle(p, {});
+        };
+        for (int i = 0; i < 4; ++i)
+            line("wipe");
+        line("name one");
+        line("name two");
+        for (int i = 0; i < 6; ++i)
+            line("undo");
+        check(! empty(recorded) && opened(p, p.save()).memory == recorded, "a name after four wipes costs the recording");
+        // Forward, too
+        for (int program = 0; program < 6; ++program)
+        {
+            p.set("Program", program);
+            line("wipe");
+            line("undo");
+            check(opened(p, p.save()).memory == recorded, "undo of a wipe in program " + std::to_string(program));
+        }
+        p.set("Program", 0);
+        line("redo");
+        check(opened(p, p.save()).memory == recorded, "a fifth recording is kept to go forward to");
+        p.set("Program", 5);
+        line("redo");
+        check(empty(opened(p, p.save()).memory), "redo of the last wipe");
+        p.screen->on_close(p.p);
     }
     {
         // What the host reads just after a load, and what a block that ran meanwhile has changed
@@ -2751,6 +3120,77 @@ void testBanks()
         step("redo");
         check(p.save() == bank, "and forward again");
         p.screen->on_close(p.p);
+    }
+    {
+        // A recording wiped after the bank comes back with the bank's UNDO, from whatever program that is done, and goes
+        // again with REDO.
+        Plugin p;
+        p.playing = false;
+        p.activate();
+        p.set("Sync", 0);
+        p.set("Freq", 0.5);
+        p.run(65536 + 640, music);
+        p.set("Write Protect", 1);
+        p.run(640, {});
+        p.screen->on_open(p.p, kW, kH);
+        openPage(p, kTtyTab);
+        const auto step = [&](const char* line) {
+            typeLine(p, line);
+            p.run(640, {});
+            p.p->on_main_thread(p.p);
+        };
+        const Saved before = opened(p, p.save());
+        step("load mine");
+        step("wipe");
+        step("name gone");
+        p.set("Program", 7);
+        p.run(640, {});
+        const Saved wiped = opened(p, p.save());
+        for (int round = 0; round < 3; ++round)
+        {
+            step("undo");
+            const Saved back = opened(p, p.save());
+            check(back.memory == before.memory && back.names == before.names, "UNDO of a bank after a wipe, round " + std::to_string(round));
+            step("redo");
+            const Saved again = opened(p, p.save());
+            check(again.memory == wiped.memory && again.names == wiped.names, "REDO of a bank after a wipe, round " + std::to_string(round));
+        }
+        p.screen->on_close(p.p);
+    }
+    {
+        // Numbers are read the same where the host writes them with a comma, and files whatever the case of their end.
+        write("Loud.P8BANK", good);
+        const std::string old = std::setlocale(LC_NUMERIC, nullptr);
+        for (const char* place : {"C", "de_DE.UTF-8"})
+        {
+            if (! std::setlocale(LC_NUMERIC, place))
+                continue;
+            Plugin p;
+            p.activate();
+            p.screen->on_open(p.p, kW, kH);
+            openPage(p, kTtyTab);
+            typeLine(p, "load loud");
+            p.run(640, music);
+            check(near(p.value("Input"), std::sqrt(6.0 / 54.0), 0.01) && near(p.value("Mix"), 0.75) && near(p.value("Feedback"), 0.25), std::string("a bank in ") + place);
+            for (const char* n : {"Freq", "Input", "Filter", "Feedback", "Output", "Mix"})
+                for (const double v : {0.123, 0.437, 0.871})
+                {
+                    char t[64];
+                    double back = -9.0;
+                    clap_param_info_t info{};
+                    for (uint32_t i = 0; i < p.params->count(p.p) && std::strcmp(info.name, n); ++i)
+                        p.params->get_info(p.p, i, &info);
+                    const double value = info.min_value + v * (info.max_value - info.min_value);
+                    p.params->value_to_text(p.p, info.id, value, t, sizeof t);
+                    check(p.params->text_to_value(p.p, info.id, t, &back) && near(back, value, 0.02 * (info.max_value - info.min_value)), std::string(n) + " as \"" + t + "\" in " + place);
+                }
+            std::string dot = "12.5 %";
+            double v = 0.0;
+            check(p.params->text_to_value(p.p, p.id("Mix"), dot.c_str(), &v) && near(v, 0.125), std::string("12.5 % in ") + place);
+            p.screen->on_close(p.p);
+        }
+        std::setlocale(LC_NUMERIC, old.c_str());
+        std::remove((at + "/Presets/re-encode/Loud.P8BANK").c_str());
     }
     {
         // A bank before the sound has taken a project's recording, or a RESET
@@ -2940,6 +3380,87 @@ void testMidiPrograms()
     change(30);
     change(127);
     check(p.value("Program") == 17.0, "but for one that is not there");
+    // A host may save the state again only when it hears that there is something new in it.
+    const auto unsaved = [&] {
+        p.p->on_main_thread(p.p);
+        return p.host.dirty.exchange(0) > 0;
+    };
+    check(unsaved(), "a program change is something to save");
+    change(17);
+    check(! unsaved(), "but not the same again");
+    for (const int keys : {0, 1, 2, 3, 4})
+    {
+        p.set("Notes", keys);
+        p.run(128, music);
+        unsaved();
+        const auto before = p.save();
+        p.run(640, music, {note(5, CLAP_EVENT_NOTE_ON, 64), note(300, CLAP_EVENT_NOTE_OFF, 64)});
+        const bool other = p.save() != before;
+        check(unsaved() == other, "KEYS at " + std::to_string(keys) + (other ? " changes the state and says nothing" : " says that the state is another one"));
+    }
+}
+
+// What a host may do that DriftOS does not
+void testOddHosts()
+{
+    Plugin p;
+    p.activate();
+    p.run(64, music);
+    const clap_plugin_params_t* const params = p.params;
+    // Text of values out of range
+    for (uint32_t i = 0; i < params->count(p.p); ++i)
+    {
+        clap_param_info_t info{};
+        params->get_info(p.p, i, &info);
+        char low[64], high[64], t[64];
+        check(params->value_to_text(p.p, info.id, info.min_value, low, sizeof low) && params->value_to_text(p.p, info.id, info.max_value, high, sizeof high), info.name);
+        for (const double v : {info.max_value + 1.0, info.max_value + 91.0, 1.0e300, HUGE_VAL, info.min_value - 1.0, -1.0e300, std::nan("")})
+            check(params->value_to_text(p.p, info.id, v, t, sizeof t) && (! std::isfinite(v) || ! std::strcmp(t, v > info.max_value ? high : low)),
+                  std::string(info.name) + " of " + text(v) + " is \"" + t + "\"");
+    }
+    // A block without an output is an error, but what the host says in it holds.
+    Timed mix = setParam(0, p.id("Mix"), 0.125);
+    const clap_input_events_t in = {&mix.e, [](const clap_input_events_t*) -> uint32_t { return 1; },
+                                    [](const clap_input_events_t* l, uint32_t) { return &static_cast<const Event*>(l->ctx)->header; }};
+    const clap_output_events_t out = {&p, Plugin::push};
+    clap_process_t block{};
+    block.frames_count = 64;
+    block.in_events = &in;
+    block.out_events = &out;
+    check(p.p->process(p.p, &block) == CLAP_PROCESS_ERROR && near(p.value("Mix"), 0.125), "a block without an output loses a knob");
+    // What was silent is no longer.
+    std::array<float, 64> l, r;
+    for (size_t i = 0; i < 64; ++i)
+        l[i] = r[i] = 0.5f * std::sin(static_cast<float>(i));
+    float* both[2] = {l.data(), r.data()};
+    clap_audio_buffer_t buffer{};
+    buffer.data32 = both;
+    buffer.channel_count = 2;
+    buffer.constant_mask = 0;
+    clap_audio_buffer_t made = buffer;
+    made.constant_mask = 3;
+    block.audio_inputs = &buffer;
+    block.audio_outputs = &made;
+    block.audio_inputs_count = block.audio_outputs_count = 1;
+    p.p->process(p.p, &block);
+    check(made.constant_mask == 0, "the output is called constant");
+    // Every key that went down gets its end, however many are held.
+    p.out.clear();
+    std::vector<Timed> keys;
+    for (int i = 0; i < 40; ++i)
+        keys.push_back(note(i, CLAP_EVENT_NOTE_ON, 30 + i, 1000 + i));
+    for (int i = 0; i < 40; ++i)
+        keys.push_back(note(100 + i, CLAP_EVENT_NOTE_OFF, 30 + i, 1000 + i));
+    p.run(640, music, keys);
+    std::set<int> ended;
+    int ends = 0;
+    for (const Event& e : p.out)
+        if (e.header.type == CLAP_EVENT_NOTE_END)
+        {
+            ended.insert(e.note.note_id);
+            ++ends;
+        }
+    check(ends == 40 && ended.size() == 40, std::to_string(ended.size()) + " of 40 keys have their end");
 }
 
 // What a plug-in asks of its host costs the whole host: nothing while it only plays, and pictures only while its page is open.
@@ -3325,6 +3846,7 @@ int main(int argc, char** argv)
                                                                  {"notes", testNotes},
                                                                  {"sleep", testSleep},
                                                                  {"panel", testPanel},
+                                                                 {"words", testWords},
                                                                  {"cores", testCores},
                                                                  {"console", testConsole},
                                                                  {"formulas", testFormulas},
@@ -3333,6 +3855,7 @@ int main(int argc, char** argv)
                                                                  {"steps", testSteps},
                                                                  {"midi programs", testMidiPrograms},
                                                                  {"host calls", testHostCalls},
+                                                                 {"odd hosts", testOddHosts},
                                                                  {"song", testSong},
                                                                  {"threads", [] { testThreads(300); }},
                                                                  {"between", [] { testBetween(3000); }}};

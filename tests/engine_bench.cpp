@@ -20,6 +20,7 @@ struct Scene
     double clock;
     int one, two;
     void (*more)(Controls&);
+    bool bounces = false; // one after the other
 };
 void all(Controls& c)
 {
@@ -39,6 +40,11 @@ template <int kCore, int kWord = 0> void allOf(Controls& c)
         c.low1 = c.low2 = kWord & 255;
     }
 }
+template <void (*kMore)(Controls&), bool Controls::* kSwitch> void with(Controls& c)
+{
+    kMore(c);
+    c.*kSwitch = true;
+}
 const Scene kScenes[] = {
     {"plain-44k", 44100.0, kNop1, kNop2, nullptr},
     {"plain-353k", 352800.0, kNop1, kNop2, nullptr},
@@ -50,6 +56,9 @@ const Scene kScenes[] = {
     {"mul-xor-353k", 352800.0, kMul, kXor, nullptr},
     {"everything", 352800.0, kOsc, kSub, all},
     {"everything-44k", 44100.0, kOsc, kSub, all},
+    {"protect", 352800.0, kOsc, kSub, with<all, &Controls::protect>},
+    {"reverse", 352800.0, kOsc, kSub, with<all, &Controls::reverse>},
+    {"bounce", 352800.0, kOsc, kSub, all, true},
     {"bit", 352800.0, 3, 3, allOf<kBit, 0x4567>},
     {"seq", 352800.0, 4, 4, allOf<kSeq, 0x5724>},
     {"tap", 352800.0, 3, 3, allOf<kTap, 0xffff>},
@@ -58,9 +67,13 @@ const Scene kScenes[] = {
     {"rng-noise", 352800.0, 4, 2, allOf<kRng>},
     {"pit", 352800.0, 2, 1, allOf<kPit, 0x0cf4>},
     {"pit-duo", 352800.0, 3, 3, allOf<kPit, 0x0cf4>},
+    {"pit-duo-reverse", 352800.0, 3, 3, with<allOf<kPit, 0x0cf4>, &Controls::reverse>},
+    {"pit-duo-bounce", 352800.0, 3, 3, allOf<kPit, 0x0cf4>, true},
     {"vox", 352800.0, 1, 2, allOf<kVox, 0x1839>},
     {"vox-choir", 352800.0, 3, 4, allOf<kVox, 0x1839>},
     {"usr", 352800.0, 4, 4, allOf<kUsr>},
+    {"usr-reverse", 352800.0, 4, 4, with<allOf<kUsr>, &Controls::reverse>},
+    {"usr-bounce", 352800.0, 4, 4, allOf<kUsr>, true},
     {"song-353k", 0.0, kMul, kMsk,
      [](Controls& c) {
          c.sync = kSyncStraight;
@@ -100,6 +113,8 @@ int main(int argc, char** argv)
             s.more(c);
         e.formula("t*(t>>9&a|t>>11&b)^n*(t>>5%7)+(n<<2)-(a*b>>3)"); // 47 characters at most
         e.reset();
+        const bool protects = c.protect; // once there is something in the memory
+        c.protect = false;
         std::mt19937 rng(1);
         float in[2][64], out[2][64];
         const double perFrame = 130.0 / 60.0 / 44100.0;
@@ -108,6 +123,18 @@ int main(int argc, char** argv)
             for (int i = 0; i < 64; ++i)
                 for (int ch = 0; ch < 2; ++ch)
                     in[ch][i] = (static_cast<float>(rng() >> 8) / 8388608.0f - 1.0f) * 0.5f;
+            if (b == 100 && protects)
+            {
+                c.protect = true;
+                e.update();
+            }
+            if (b >= 100 && s.bounces)
+            {
+                if (e.bounced())
+                    delete e.bouncedInto();
+                if (! e.bouncing())
+                    e.bounce(new Memory());
+            }
             if (b >= 100)
                 bench_begin();
             e.song(b * 64 * perFrame, perFrame, true);

@@ -1884,6 +1884,201 @@ void before()
     run(e, Stereo(16));
     CHECK(e.view().write.load() < 40 || e.view().write.load() > 65500, "a hair before the first beat is at %u", e.view().write.load());
 }
+// Each stretch of the memory says how loud it is, to the step: the panel shows it, and silence is found by it.
+void loudness()
+{
+    const auto wrong = [](const Memory& m, int except) {
+        int bad = 0;
+        for (int b = 0; b < kBins; ++b)
+        {
+            int most = 0;
+            for (int i = b * kBinFrames; i < (b + 1) * kBinFrames; ++i)
+                most = std::max({most, std::abs(static_cast<int>(static_cast<int16_t>(m.frames[i] & 0xffff))), std::abs(static_cast<int>(static_cast<int16_t>(m.frames[i] >> 16)))});
+            bad += b != except && m.loud[b] != most;
+        }
+        return bad;
+    };
+    for (const bool reverse : {false, true})
+        for (const double hertz : {352800.0, 233333.0, 88200.0, 44100.0, 30000.0})
+        {
+            Engine e;
+            e.init(44100.0);
+            e.controls = plain(hertz);
+            e.controls.reverse = reverse;
+            e.reset();
+            const auto cycle = static_cast<size_t>(65536.0 / hertz * 44100.0) + 64;
+            // Single peaks in a quiet sound, so that each frame counts
+            Stereo in = noise(cycle * 2, 0.02f);
+            for (size_t i = 0; i < in.l.size(); i += static_cast<size_t>(1 + upTo(60)))
+                in.l[i] = in.r[i] = unit() - 0.5f;
+            run(e, in);
+            const int now = static_cast<int>(e.view().write.load()) / kBinFrames;
+            CHECK(wrong(*e.memory(), now) == 0, "%d stretches at %.0f Hz%s", wrong(*e.memory(), now), hertz, reverse ? " backwards" : "");
+            e.bounce(new Memory());
+            while (! e.bounced())
+                run(e, in);
+            const std::unique_ptr<Memory> made(e.bouncedInto());
+            CHECK(wrong(*made, -1) == 0, "%d stretches of a recording at %.0f Hz%s", wrong(*made, -1), hertz, reverse ? " backwards" : "");
+        }
+}
+
+// What the filter in the feedback held when the feedback went to nought does not come back with it.
+void filterBack()
+{
+    Engine e;
+    e.init(44100.0);
+    e.controls = plain(352800.0);
+    e.controls.two = kSub;
+    e.controls.high2 = e.controls.low2 = 0xc0;
+    e.controls.place = kPlaceFeedback;
+    e.controls.filter = -0.9f;
+    e.controls.feedback = 0.9f;
+    e.controls.mix = 1.0f;
+    e.reset();
+    run(e, sine(22050, 60.0, 0.5));
+    e.controls.feedback = 0.0f;
+    e.update();
+    run(e, Stereo(44100));
+    e.controls.feedback = 0.9f;
+    e.update();
+    const Stereo out = run(e, Stereo(4410));
+    float most = 0.0f;
+    for (size_t i = 0; i < out.l.size(); ++i)
+        most = std::max({most, std::fabs(out.l[i]), std::fabs(out.r[i])});
+    CHECK(most < 1.0e-9f, "an old sound of %g", static_cast<double>(most));
+}
+float peakOf(const Stereo& s, size_t from = 0)
+{
+    float most = 0.0f;
+    for (size_t i = from; i < s.l.size(); ++i)
+        most = std::max({most, std::fabs(s.l[i]), std::fabs(s.r[i])});
+    return most;
+}
+
+// A loop past 100 % ends when an empty memory takes the place of the one that sounds, as it does with a RESET.
+void emptied()
+{
+    Engine e;
+    e.init(44100.0);
+    e.controls = plain();
+    e.controls.two = kSub;
+    e.controls.high2 = e.controls.low2 = 0x60;
+    e.controls.feedback = 1.1f;
+    e.controls.mix = 1.0f;
+    e.reset();
+    run(e, noise(22050, 0.3f));
+    CHECK(peakOf(run(e, Stereo(44100)), 22050) > 0.1f, "no loop");
+    delete e.exchange(new Memory());
+    e.update();
+    CHECK(peakOf(run(e, Stereo(44100)), 4410) < 1.0e-6f, "it goes on at %g", static_cast<double>(peakOf(run(e, Stereo(44100)))));
+}
+
+// The filter's corner is where the knob says at any sample rate, also after another one.
+void otherRate()
+{
+    const auto level = [](Engine& e) {
+        Stereo in(48000);
+        for (size_t i = 0; i < in.l.size(); ++i)
+            in.l[i] = in.r[i] = static_cast<float>(0.25 * std::sin(2.0 * kPi * 2000.0 * static_cast<double>(i) / 96000.0));
+        return peakOf(run(e, in), 24000);
+    };
+    Engine fresh, used;
+    for (Engine* e : {&fresh, &used})
+    {
+        e->controls = plain();
+        e->controls.filter = -0.5f;
+        e->controls.place = kPlaceOut;
+        e->controls.mix = 1.0f;
+    }
+    used.init(44100.0);
+    run(used, Stereo(4410));
+    used.init(96000.0);
+    fresh.init(96000.0);
+    const float a = level(fresh), b = level(used);
+    CHECK(std::fabs(a - b) < 0.001f, "%.4f in a new one, %.4f after another rate", static_cast<double>(a), static_cast<double>(b));
+}
+
+// What is empty already is not cleared again.
+void cleared()
+{
+    const auto marked = [](const Engine& e) {
+        int n = 0;
+        for (const auto& s : e.memory()->stale)
+            n += s.load();
+        return n;
+    };
+    Engine e;
+    e.init(44100.0);
+    e.controls = plain();
+    e.controls.mix = 1.0f;
+    e.reset();
+    CHECK(marked(e) == 0, "%d stretches of an empty memory", marked(e));
+    run(e, noise(6000, 0.3f)); // 6,000 of the 65,536 places
+    e.restart(true);
+    CHECK(marked(e) == 12, "%d stretches after 6,000 frames", marked(e));
+    e.restart(true);
+    CHECK(marked(e) == 12, "%d stretches after a second RESET", marked(e));
+    const float left = peakOf(run(e, Stereo(70000)), 1000); // after the last filter has rung out
+    CHECK(left < 1.0e-6f && marked(e) == 0, "%g is left, and %d stretches", static_cast<double>(left), marked(e));
+}
+
+// A track with a little noise on it gets rid of its echoes, too.
+void noiseFloor()
+{
+    for (const float gain : {0.0f, 0.2f})
+        for (const float feedback : {0.8f, 0.95f})
+        {
+            Engine e;
+            e.init(44100.0);
+            e.controls = plain();
+            e.controls.two = kSub;
+            e.controls.high2 = 0xc0;
+            e.controls.low2 = 0xc8;
+            e.controls.input = gain;
+            e.controls.feedback = feedback;
+            e.controls.mix = 1.0f;
+            e.reset();
+            run(e, sine(8000, 300.0, 0.4));
+            run(e, noise(44100 * 45, 0.00001f));
+            const float left = peakOf(run(e, noise(44100, 0.00001f)));
+            CHECK(left < 1.0e-4f, "%g is left with a feedback of %.2f and an input at %.1f", static_cast<double>(left), static_cast<double>(feedback), static_cast<double>(gain));
+        }
+}
+
+// The recording of a voice has every place, however many the clock passes in a frame.
+void slowRates()
+{
+    for (const double rate : {22050.0, 24000.0, 44100.0})
+        for (const double bpm : {161.0, 120.0})
+        {
+            Engine e;
+            e.init(rate);
+            e.controls = plain();
+            e.controls.core = kVox;
+            e.controls.one = 1;
+            e.controls.high1 = 0x12;
+            e.controls.low1 = 0x34;
+            e.controls.sync = kSyncStraight;
+            e.controls.cycle = kCycles - 1;
+            e.reset();
+            auto into = std::make_unique<Memory>();
+            constexpr uint32_t kNever = 0x7fff7fffu;
+            std::fill(into->frames, into->frames + kFrames, kNever);
+            e.bounce(into.release());
+            const double per = bpm / 60.0 / rate;
+            const Stereo in = noise(64, 0.2f);
+            int blocks = 0;
+            for (; ! e.bounced() && blocks < 4000; ++blocks)
+            {
+                // The host's clock is not quite even.
+                e.song((blocks * 64 + (blocks % 7) * 0.4) * per, per, true);
+                run(e, in);
+            }
+            const std::unique_ptr<Memory> made(e.bouncedInto());
+            const auto left = made ? std::count(made->frames, made->frames + kFrames, kNever) : 0;
+            CHECK(left == 0, "%d places never written at %.0f Hz and %.0f bpm", static_cast<int>(left), rate, bpm);
+        }
+}
 } // namespace
 
 // --part N OF runs every OF-th of them, starting with the N-th.
@@ -1898,7 +2093,9 @@ int main(int argc, char** argv)
                {"limiter", limiter},           {"mixing", mixing},     {"following", following}, {"nonsense 1", nonsense<0>}, {"nonsense 2", nonsense<1>}, {"nonsense 3", nonsense<2>},
                {"placing", placing},           {"formulas", formulas}, {"cores", cores},       {"bits", bits},     {"steps", steps},
                {"taps", taps}, {"rings", rings}, {"pitches", pitches}, {"formula core", formulaCore}, {"bounces", bounces},
-               {"voices", voices},             {"replays", replays}, {"twins", twins}, {"endings", endings}, {"traces", traces}, {"before", before}};
+               {"voices", voices},             {"replays", replays}, {"twins", twins}, {"endings", endings}, {"traces", traces}, {"before", before},
+               {"loudness", loudness}, {"filter back", filterBack}, {"emptied", emptied}, {"other rate", otherRate}, {"cleared", cleared},
+               {"noise floor", noiseFloor}, {"slow rates", slowRates}};
     int part = 1, parts = 1;
     if (argc > 3 && ! std::strcmp(argv[1], "--part"))
         part = std::atoi(argv[2]), parts = std::atoi(argv[3]);

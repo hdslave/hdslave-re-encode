@@ -77,7 +77,7 @@ const char* gId = nullptr;
 struct Host
 {
     clap_host_t host;
-    std::atomic<int> redraws{0}, dirty{0}, processRequests{0}, wakes{0}, callbacks{0}, flushes{0}, rescans{0}, loaded{0}, loadErrors{0};
+    std::atomic<int> redraws{0}, dirty{0}, processRequests{0}, wakes{0}, callbacks{0}, flushes{0}, rescans{0}, loaded{0}, loadErrors{0}, tails{0};
     // Everything that makes a host do work of its own.
     int calls() const { return redraws + dirty + wakes + callbacks + flushes + rescans; }
     void forget() { redraws = dirty = wakes = callbacks = flushes = rescans = 0; }
@@ -95,6 +95,7 @@ struct Host
             sizeof(sixteen_host_screen_t), SIXTEEN_SCREEN_VERSION,
             [](const void* h) { ++of(static_cast<const clap_host_t*>(h)).redraws; }};
         static const clap_host_state_t state = {[](const clap_host_t* h) { ++of(h).dirty; }};
+        static const clap_host_tail_t tail = {[](const clap_host_t* h) { ++of(h).tails; }};
         static const clap_host_params_t params = {[](const clap_host_t* h, clap_param_rescan_flags) { ++of(h).rescans; },
                                                   [](const clap_host_t*, clap_id, clap_param_clear_flags) {}, [](const clap_host_t* h) { ++of(h).flushes; }};
         static const clap_host_remote_controls_t pages = {[](const clap_host_t*) {},
@@ -106,6 +107,8 @@ struct Host
             return &screen;
         if (! std::strcmp(id, CLAP_EXT_STATE))
             return &state;
+        if (! std::strcmp(id, CLAP_EXT_TAIL))
+            return &tail;
         if (! std::strcmp(id, CLAP_EXT_PARAMS))
             return &params;
         if (! std::strcmp(id, CLAP_EXT_REMOTE_CONTROLS))
@@ -202,6 +205,11 @@ struct Plugin
     std::map<clap_id, int> open; // gestures
     bool gestureFault = false;
     int refuse = 0; // output events that the host does not take
+    // A host that spares silent effects: half a second and the tail after the last sound it calls no more, until there is an
+    // input or an event. It reads the tail again only when it is told to.
+    bool byTail = false;
+    int tailsSeen = -1, spared = 0;
+    int64_t tail = 0, still = 0;
     std::function<void()> amid; // runs once inside the next block with events, before the plug-in gets the first of them
 
     // The host says whether this is an effect or an instrument. DriftOS always does, others may not.
@@ -331,7 +339,14 @@ struct Plugin
                 list.back().header.time = static_cast<uint32_t>(events[next].at - at);
                 ++next;
             }
-            if (asleep && obeySleep && silent && list.empty() && host.processRequests == 0)
+            if (byTail && tailsSeen != host.tails)
+            {
+                tailsSeen = host.tails;
+                tail = static_cast<const clap_plugin_tail_t*>(p->get_extension(p, CLAP_EXT_TAIL))->get(p);
+            }
+            const bool spare = byTail && silent && list.empty() && tail < INT32_MAX && still > 22050 + tail;
+            spared += spare;
+            if (spare || (asleep && obeySleep && silent && list.empty() && host.processRequests == 0))
             {
                 a.l.insert(a.l.end(), frames, 0.0f);
                 a.r.insert(a.r.end(), frames, 0.0f);
@@ -386,6 +401,9 @@ struct Plugin
                 if (a.firstSleep < 0)
                     a.firstSleep = at;
             }
+            for (uint32_t i = 0; i < frames; ++i)
+                silent = silent && std::fabs(ob.data32[0][i]) < 1.0e-6f && std::fabs(ob.data32[1][i]) < 1.0e-6f;
+            still = silent ? still + frames : 0;
             a.l.insert(a.l.end(), ob.data32[0], ob.data32[0] + frames);
             a.r.insert(a.r.end(), ob.data32[1], ob.data32[1] + frames);
             at += frames;
