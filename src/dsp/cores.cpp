@@ -153,7 +153,7 @@ struct Engine::Cores
         uint32_t left = 0, right = 0;
         Word heard = same(0), after1 = same(0), after2 = same(0); // the last sample, and what the lamps show
 
-        Bit(Engine& engine, const uint32_t* memory, uint32_t)
+        Bit(Engine& engine, const uint32_t* memory)
             : e(engine), m(memory), first(e.words_[0] & 0xfff), second(e.words_[1] & 0xfff), awayLeft(e.away_[0]), awayRight(e.away_[1])
         {
         }
@@ -201,7 +201,7 @@ struct Engine::Cores
             after2 = w;
             return soundOf(toSample(w));
         }
-        REENCODE_INLINE void done(uint32_t) { show(e, left << 4, right << 4, leftOf(unlessSilent(after1, heard)), leftOf(after2)); }
+        REENCODE_INLINE void done(uint32_t, uint32_t) { show(e, left << 4, right << 4, leftOf(unlessSilent(after1, heard)), leftOf(after2)); }
     };
 
     // ---- SEQ --------------------------------------------------------------------------------------------------------
@@ -212,7 +212,7 @@ struct Engine::Cores
         const uint32_t* const m;
         uint32_t read = 0;
 
-        Seq(Engine& engine, const uint32_t* memory, uint32_t) : e(engine), m(memory) {}
+        Seq(Engine& engine, const uint32_t* memory) : e(engine), m(memory) {}
         template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
         {
             const uint32_t step = at >> 13, in = at & 0x1fff, start = at & 0xe000;
@@ -235,7 +235,7 @@ struct Engine::Cores
             REENCODE_FRESH(e, place >> 4, (place >> 4) + 1);
             return get(m, place);
         }
-        REENCODE_INLINE void done(uint32_t at)
+        REENCODE_INLINE void done(uint32_t at, uint32_t)
         {
             const uint32_t lamps = 0xf0000000u >> (4 * (at >> 13));
             show(e, read, read, lamps >> 16, lamps & 0xffff);
@@ -249,7 +249,7 @@ struct Engine::Cores
         Engine& e;
         const uint32_t* const m;
 
-        Tap(Engine& engine, const uint32_t* memory, uint32_t) : e(engine), m(memory) {}
+        Tap(Engine& engine, const uint32_t* memory) : e(engine), m(memory) {}
         template <bool usual, bool backwards> REENCODE_INLINE int32_t sum(uint32_t at, int side) const
         {
             // An echo and the next one: in a room, every second one is upside down.
@@ -276,7 +276,7 @@ struct Engine::Cores
             const int32_t l = backwards ? sum<usual, true>(at, 0) : sum<usual, false>(at, 0), r = backwards ? sum<usual, true>(at, 1) : sum<usual, false>(at, 1);
             return twelve(pairOf(static_cast<float>(l) * e.tapGain_[0], static_cast<float>(r) * e.tapGain_[1]));
         }
-        REENCODE_INLINE void done(uint32_t at) { show(e, at << 4, at << 4, 0, 0); }
+        REENCODE_INLINE void done(uint32_t at, uint32_t) { show(e, at << 4, at << 4, 0, 0); }
     };
 
     // ---- RNG --------------------------------------------------------------------------------------------------------
@@ -286,7 +286,7 @@ struct Engine::Cores
         static constexpr bool kFirst = one != 0, kSecond = two == 1 || two == 3, kBent = kFirst && one != 4 && two == 2;
         Engine& e;
         const uint32_t* const m;
-        const uint32_t backLeft, backRight, ticks;
+        const uint32_t backLeft, backRight;
         const uint32_t apart, apart2; // of the right side: a quarter of a turn, or nothing
         const U4 rates;
         U4 turns; // left and right of the first, then of the second
@@ -295,8 +295,8 @@ struct Engine::Cores
         uint64_t noise;
         uint32_t left = 0, right = 0;
 
-        Rng(Engine& engine, const uint32_t* memory, uint32_t n)
-            : e(engine), m(memory), backLeft(behind(0)), backRight(behind(1)), ticks(n), apart(e.controls.high1 & 0x80 ? 1u << 30 : 0),
+        Rng(Engine& engine, const uint32_t* memory)
+            : e(engine), m(memory), backLeft(behind(0)), backRight(behind(1)), apart(e.controls.high1 & 0x80 ? 1u << 30 : 0),
               apart2(kSecond && e.controls.high2 & 0x80 ? 1u << 30 : 0), rates(four(rateOf(0), rateOf(0), rateOf(1), rateOf(1))),
               turns(four(partOf(0), partOf(0) + apart, partOf(1), partOf(1) + apart2)), depth(depths(e.depthOf_[0], e.depthOf_[1])),
               still(stills(e.depthOf_[0], e.depthOf_[1])), bend(e.depthOf_[1]), noise(e.turns_[0])
@@ -357,7 +357,7 @@ struct Engine::Cores
             }
             return twelve(times(x, gain));
         }
-        REENCODE_INLINE void done(uint32_t)
+        REENCODE_INLINE void done(uint32_t, uint32_t ticks)
         {
             for (int i = 0; i < 2; ++i)
                 e.turns_[i] += static_cast<uint64_t>(ticks) * rateOf(i);
@@ -373,14 +373,14 @@ struct Engine::Cores
         static constexpr bool kSparse = false;
         Engine& e;
         const uint32_t* const m;
-        const uint32_t ticks, rate;
+        const uint32_t rate;
+        uint64_t turns;       // when a grain last began, or this core
         uint32_t phase, last; // where the first grain is, and the tick before
         F4 from, way;         // left and right of the first grain, then of the second
         uint32_t left = 0, right = 0;
 
-        Pit(Engine& engine, const uint32_t* memory, uint32_t n) : e(engine), m(memory), ticks(n), rate(static_cast<uint32_t>(e.turnRate_[0])), phase(static_cast<uint32_t>(e.turns_[0]))
+        Pit(Engine& engine, const uint32_t* memory) : e(engine), m(memory), rate(static_cast<uint32_t>(e.turnRate_[0])), turns(e.turns_[0]), phase(static_cast<uint32_t>(turns))
         {
-            const uint64_t turns = e.turns_[0];
             const bool known = grain(turns, 0) == e.grainOf_[0] && grain(turns, 1) == e.grainOf_[1];
             last = known ? phase : ~(phase + rate); // as if one began now
             take();
@@ -392,20 +392,20 @@ struct Engine::Cores
             way = load(e.grainWay_[0]);
         }
         // Each grain begins where the phase of the other one is half way.
-        REENCODE_NOINLINE static void begin(Engine& e, uint32_t phase)
+        REENCODE_NOINLINE static uint64_t begin(Engine& e, uint64_t turns, uint32_t phase)
         {
-            uint64_t turns = e.turns_[0]; // a few ticks ago
-            turns += static_cast<uint32_t>(phase - static_cast<uint32_t>(turns));
+            turns += static_cast<uint32_t>(phase - static_cast<uint32_t>(turns)); // less than a turn ago
             for (int i = 0; i < 2; ++i)
                 if (grain(turns, static_cast<uint32_t>(i)) != e.grainOf_[i])
                     e.newGrain(i, grain(turns, static_cast<uint32_t>(i)));
+            return turns;
         }
         template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
         {
             phase += rate;
             if (__builtin_expect(static_cast<int32_t>(phase ^ last) < 0, 0))
             {
-                begin(e, phase);
+                turns = begin(e, turns, phase);
                 take();
             }
             last = phase;
@@ -435,7 +435,7 @@ struct Engine::Cores
             const Pair sum = plusTimes(b, minus(a, b), share);
             return twelve(two ? times(sum, e.duo_) : sum);
         }
-        REENCODE_INLINE void done(uint32_t)
+        REENCODE_INLINE void done(uint32_t, uint32_t ticks)
         {
             e.turns_[0] += static_cast<uint64_t>(ticks) * rate;
             show(e, left, right, 0x8000u >> (phase >> 28), 0x8000u >> ((phase + 0x80000000u) >> 28));
@@ -450,13 +450,13 @@ struct Engine::Cores
         Engine& e;
         const uint32_t* const m;
 
-        Vox(Engine& engine, const uint32_t* memory, uint32_t) : e(engine), m(memory) {}
+        Vox(Engine& engine, const uint32_t* memory) : e(engine), m(memory) {}
         template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
         {
             REENCODE_FRESH(e, at);
             return getWhole(m, at);
         }
-        REENCODE_INLINE void done(uint32_t at)
+        REENCODE_INLINE void done(uint32_t at, uint32_t)
         {
             const uint32_t lamps = 0xf0000000u >> (4 * (at >> 13));
             show(e, at << 4, at << 4, lamps >> 16, lamps & 0xffff);
@@ -738,7 +738,7 @@ REENCODE_NOINLINE void Engine::voice(float* f)
     {
         const auto from = static_cast<uint32_t>(spokenAt_ >> 48);
         const uint32_t n = (static_cast<uint32_t>(phase_ >> 48) - from) & 0xffff, turn = reversed_ ? 0xffff : 0;
-        if (n <= 16)
+        if (n <= 64) // more than any speed gives, also at a low sample rate
             for (uint32_t i = 1; i <= n; ++i)
                 record(((from + i) & 0xffff) ^ turn, f);
     }

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
 // The parts around the memory: half-band filters to twice the sample rate and back, the soft clipper that runs between
-// them, the limiter and the filter. All of them work on one stereo frame at a time, because the feedback runs through them.
+// them, the limiter and the filter.
+//
+// Each part keeps what it remembers in memory between two calls. While it works, a Now holds that in registers: now() takes
+// it out, run() takes one stereo frame, keep() puts it back. Where the feedback runs through the parts that happens for
+// every frame, elsewhere once for all frames of a chunk.
 #pragma once
 
 #include "simd.h"
@@ -16,28 +20,43 @@ constexpr float kHalfBand[6] = {0.079109234f, 0.272639754f, 0.494550609f, 0.6856
 struct HalfBand
 {
     alignas(16) float s[16] = {};
+    struct Now
+    {
+        F4 x1, a1, b1, c1;
+        const F4 k1, k2, k3;
+        REENCODE_INLINE F4 run(F4 x)
+        {
+            const F4 a = plusTimes(x1, x - a1, k1);
+            const F4 b = plusTimes(a1, a - b1, k2);
+            const F4 c = plusTimes(b1, b - c1, k3);
+            x1 = x;
+            a1 = a;
+            b1 = b;
+            c1 = c;
+            return c;
+        }
+        // One frame in, two out: left and right of the first, then of the second.
+        REENCODE_INLINE F4 up(Pair frame) { return run(four(frame, frame)); }
+        // Two frames in, one out.
+        REENCODE_INLINE Pair down(F4 two)
+        {
+            const F4 out = run(across(two, two));
+            return times(plus(low(out), high(out)), 0.5f);
+        }
+    };
     void reset() { *this = HalfBand(); }
-    REENCODE_INLINE F4 run(F4 x)
+    REENCODE_INLINE Now now() const
     {
-        alignas(16) static constexpr float c[12] = {kHalfBand[0], kHalfBand[0], kHalfBand[1], kHalfBand[1], kHalfBand[2], kHalfBand[2],
+        alignas(16) static constexpr float k[12] = {kHalfBand[0], kHalfBand[0], kHalfBand[1], kHalfBand[1], kHalfBand[2], kHalfBand[2],
                                                     kHalfBand[3], kHalfBand[3], kHalfBand[4], kHalfBand[4], kHalfBand[5], kHalfBand[5]};
-        const F4 x1 = load(s), a1 = load(s + 4), b1 = load(s + 8), c1 = load(s + 12);
-        const F4 a = plusTimes(x1, x - a1, load(c));
-        const F4 b = plusTimes(a1, a - b1, load(c + 4));
-        const F4 d = plusTimes(b1, b - c1, load(c + 8));
-        store(s, x);
-        store(s + 4, a);
-        store(s + 8, b);
-        store(s + 12, d);
-        return d;
+        return {load(s), load(s + 4), load(s + 8), load(s + 12), load(k), load(k + 4), load(k + 8)};
     }
-    // One frame in, two out: left and right of the first, then of the second.
-    REENCODE_INLINE F4 up(Pair frame) { return run(four(frame, frame)); }
-    // Two frames in, one out.
-    REENCODE_INLINE Pair down(F4 two)
+    REENCODE_INLINE void keep(const Now& n)
     {
-        const F4 out = run(across(two, two));
-        return times(plus(low(out), high(out)), 0.5f);
+        store(s, n.x1);
+        store(s + 4, n.a1);
+        store(s + 8, n.b1);
+        store(s + 12, n.c1);
     }
 };
 
@@ -52,13 +71,13 @@ struct SameTurn
     {
         const Pair next = pairOf(s + 2 * k + 2);
         x = plusTimes(before, minus(x, next), kHalfBand[k % 6]);
-        keep(s + 2 * k + 2, x);
+        ::reencode::keep(s + 2 * k + 2, x);
         before = next;
     }
     REENCODE_INLINE Pair run(Pair x)
     {
         Pair before = pairOf(s);
-        keep(s, x);
+        ::reencode::keep(s, x);
         section<0>(x, before);
         section<1>(x, before);
         section<2>(x, before);
@@ -81,19 +100,25 @@ struct SameTurn
 struct SoftClip
 {
     alignas(16) float last[4] = {};
-    void reset() { *this = SoftClip(); }
-    REENCODE_INLINE F4 run(F4 now)
+    struct Now
     {
-        const F4 knee = splat(1.5f), low = splat(-1.5f);
-        const F4 before = across(load(last), now);
-        store(last, now);
-        const F4 a = vmin(vmax(before, low), knee), b = vmin(vmax(now, low), knee);
-        const F4 ea = before - a, eb = now - b; // what is beyond the curve's two ends
-        const F4 mean = (a + b) * minusTimes(splat(0.5f), plusTimes(a * a, b, b), splat(1.0f / 27.0f));
-        const F4 beyond = minusTimes(vabs(eb) - vabs(ea), mean, eb - ea);
-        const F4 way = now - before, square = plusTimes(splat(1.0e-9f), way, way);
-        return plusTimes(mean, beyond * way, reciprocal(square));
-    }
+        F4 last;
+        REENCODE_INLINE F4 run(F4 now)
+        {
+            const F4 knee = splat(1.5f), low = splat(-1.5f);
+            const F4 before = across(last, now);
+            last = now;
+            const F4 a = vmin(vmax(before, low), knee), b = vmin(vmax(now, low), knee);
+            const F4 ea = before - a, eb = now - b; // what is beyond the curve's two ends
+            const F4 mean = (a + b) * minusTimes(splat(0.5f), plusTimes(a * a, b, b), splat(1.0f / 27.0f));
+            const F4 beyond = minusTimes(vabs(eb) - vabs(ea), mean, eb - ea);
+            const F4 way = now - before, square = plusTimes(splat(1.0e-9f), way, way);
+            return plusTimes(mean, beyond * way, reciprocal(square));
+        }
+    };
+    void reset() { *this = SoftClip(); }
+    REENCODE_INLINE Now now() const { return {load(last)}; }
+    REENCODE_INLINE void keep(const Now& n) { store(last, n.last); }
 
   private:
     static REENCODE_INLINE F4 reciprocal(F4 x)
@@ -112,15 +137,20 @@ struct SoftClip
 // Lifts the top of the treble by what SoftClip takes: 0.5 dB at 10 kHz, 1.9 dB at 18 kHz, right to 0.05 dB up to there.
 struct Lift
 {
-    alignas(16) float x1[2] = {}, y1[2] = {};
-    void reset() { *this = Lift(); }
-    REENCODE_INLINE Pair run(Pair x)
+    alignas(16) float s[4] = {};
+    struct Now
     {
-        const Pair y = minusTimes(plusTimes(times(x, 1.1101695f), pairOf(x1), 0.19983051f), pairOf(y1), 0.31f);
-        keep(x1, x);
-        keep(y1, y);
-        return y;
-    }
+        Pair x1, y1;
+        REENCODE_INLINE Pair run(Pair x)
+        {
+            y1 = minusTimes(plusTimes(times(x, 1.1101695f), x1, 0.19983051f), y1, 0.31f);
+            x1 = x;
+            return y1;
+        }
+    };
+    void reset() { *this = Lift(); }
+    REENCODE_INLINE Now now() const { return {pairOf(s), pairOf(s + 2)}; }
+    REENCODE_INLINE void keep(const Now& n) { store(s, four(n.x1, n.y1)); }
 };
 
 // On the way back only. Close to half the sample rate a sound and its mirror image fall together, and with a clock that
@@ -128,15 +158,20 @@ struct Lift
 // nobody hears. This takes that end off: 0.1 dB at 10 kHz, 1.3 dB at 18 kHz, everything at half the rate.
 struct Trim
 {
-    alignas(16) float x1[2] = {}, y1[2] = {};
-    void reset() { *this = Trim(); }
-    REENCODE_INLINE Pair run(Pair x)
+    alignas(16) float s[4] = {};
+    struct Now
     {
-        const Pair y = minusTimes(times(plus(x, pairOf(x1)), 0.85f), pairOf(y1), 0.7f);
-        keep(x1, x);
-        keep(y1, y);
-        return y;
-    }
+        Pair x1, y1;
+        REENCODE_INLINE Pair run(Pair x)
+        {
+            y1 = minusTimes(times(plus(x, x1), 0.85f), y1, 0.7f);
+            x1 = x;
+            return y1;
+        }
+    };
+    void reset() { *this = Trim(); }
+    REENCODE_INLINE Now now() const { return {pairOf(s), pairOf(s + 2)}; }
+    REENCODE_INLINE void keep(const Now& n) { store(s, four(n.x1, n.y1)); }
 };
 
 // Nothing gets over the threshold, the same for both sides. The gain drops at once, waits, and then comes back.
@@ -176,8 +211,21 @@ struct Limiter
 struct Filter
 {
     float a1 = 1.0f, a2 = 0.0f, a3 = 0.0f, m0 = 1.0f, m1 = 0.0f, m2 = 0.0f;
-    alignas(16) float s1[2] = {}, s2[2] = {};
-    void clear() { s1[0] = s1[1] = s2[0] = s2[1] = 0.0f; }
+    alignas(16) float s[4] = {};
+    struct Now
+    {
+        Pair one, two;
+        const Pair a1, a2, a3, m0, m1, m2;
+        REENCODE_INLINE Pair run(Pair x)
+        {
+            const Pair v3 = minus(x, two);
+            const Pair v1 = plusTimes(times(one, a1), v3, a2), v2 = plusTimes(plusTimes(two, one, a2), v3, a3);
+            one = minus(plus(v1, v1), one);
+            two = minus(plus(v2, v2), two);
+            return plusTimes(plusTimes(times(x, m0), v1, m1), v2, m2);
+        }
+    };
+    void clear() { s[0] = s[1] = s[2] = s[3] = 0.0f; }
     void set(float hertz, bool high, float rate)
     {
         constexpr float k = 1.41421356f;
@@ -189,14 +237,17 @@ struct Filter
         m1 = high ? -k : 0.0f;
         m2 = high ? -1.0f : 1.0f;
     }
-    REENCODE_INLINE Pair run(Pair x)
-    {
-        const Pair one = pairOf(s1), two = pairOf(s2), v3 = minus(x, two);
-        const Pair v1 = plusTimes(times(one, a1), v3, a2), v2 = plusTimes(plusTimes(two, one, a2), v3, a3);
-        keep(s1, minus(plus(v1, v1), one));
-        keep(s2, minus(plus(v2, v2), two));
-        return plusTimes(plusTimes(times(x, m0), v1, m1), v2, m2);
-    }
+    REENCODE_INLINE Now now() const { return {pairOf(s), pairOf(s + 2), both(a1), both(a2), both(a3), both(m0), both(m1), both(m2)}; }
+    REENCODE_INLINE void keep(const Now& n) { store(s, four(n.one, n.two)); }
 };
+
+// One frame through one part
+template <class Part, class Sound> REENCODE_INLINE auto once(Part& part, Sound x)
+{
+    typename Part::Now now = part.now();
+    const auto y = now.run(x);
+    part.keep(now);
+    return y;
+}
 
 } // namespace reencode

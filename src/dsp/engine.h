@@ -170,7 +170,8 @@ class Engine
     void showClock(); // [audio] in view(), as it will be: for controls that change while nothing plays
     // Any number of frames. Input and output may be the same buffers.
     void process(const float* inL, const float* inR, float* outL, float* outR, int n);
-    bool resting() const { return rested_ >= 12; } // silent until there is a sound at the input again
+    // Silent until there is a sound at the input again. A recording that has begun goes on to its end, whatever it hears.
+    bool resting() const { return rested_ >= 12 && (! shadow_ || shadowLeft_ == kFrames); }
     bool atChunk() const { return left_ == 0; }
     int untilChunk() const { return left_ ? left_ : kChunk; }
     uint32_t tail() const { return tail_.load(std::memory_order_relaxed); } // in frames, INT32_MAX without an end [any]
@@ -196,9 +197,10 @@ class Engine
     ~Engine();
 
   private:
-    using Ticks = void (*)(Engine&, const float*, const float*, float*);
-    template <class Core> static void run(Engine& e, const float* from, const float* to, float* out); // tick.h
-    void half(const float* from, const float* to, float* out);
+    using Ticks = void (*)(Engine&, const float*, float*, int);
+    template <class Core> static void run(Engine& e, const float* line, float* out, int halves); // tick.h
+    template <class Core, bool writes> static void passes(Engine& e, const float* line, float* out, int halves);
+    template <class Core> static void passesOther(Engine& e, const float* line, float* out);
     template <int one, int two> struct Cpu;
     template <int one> static Ticks pick(int two);
     struct Cores;    // the others (cores.cpp)
@@ -212,6 +214,7 @@ class Engine
     void mouth();
     void record(uint32_t at, const float* now);
     void restartBounce();
+    bool steady(uint32_t c, uint32_t n) const;
     void chunk();
     void clock();
     double fastest() const { return kFastestClock * (0.5 / static_cast<double>(rate2_)); }
@@ -219,6 +222,11 @@ class Engine
     double freely(float knob) const;
     void estimateTail();
     void frames(const float* inL, const float* inR, float* outL, float* outR, int n);
+    struct Glide;
+    void play(const float* line, float* played, int n);
+    void inside(const float* in, float* wet, int n, int place);
+    void around(const float* in, float* wet, int n, int place, bool looping);
+    void outside(float* wet, int n);
     void enterBin(uint32_t bin, uint32_t at);
     void leaveBin();
     void clearBin(uint32_t bin);
@@ -239,9 +247,10 @@ class Engine
 
     // The clock: 16 bits of place and 48 below it.
     uint64_t phase_ = 0, step_ = 0;
-    bool usual_ = false; // what goes on in frames(): forwards, into the memory, nothing to clear and no bounce
+    bool usual_ = false; // what goes on in frames(): forwards, nothing to clear and no bounce
     float perTick_ = 0.0f; // half frames
     double speed_ = -1.0;  // ticks in half a frame that step_ stands for
+    double evenSpeed_ = -1.0; // the same without catch-up jitter, for tail estimates
     uint64_t lfo_ = 0;     // OSC and RND: 2^20 to a swing or to a new random place
     uint32_t cycle_ = 0;   // how often the clock went round
     uint32_t random_ = 0;
@@ -303,7 +312,7 @@ class Engine
     Filter filter_;
     alignas(16) float back2_[2] = {}, dc_[2] = {};
     float dcStep_ = 0.0f;
-    alignas(16) float analog_[4] = {}, held_[2] = {};
+    alignas(16) float analog_[2] = {}, held_[2] = {};
     alignas(16) float meterIn_[4] = {}, meterOut_[4] = {};
 
     // What glides, with its way in each frame of this chunk

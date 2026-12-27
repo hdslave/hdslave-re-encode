@@ -33,10 +33,17 @@ struct Peak
 };
 REENCODE_INLINE Peak peakOf(const int32_t* p) { return {vld1_s32(p)}; }
 REENCODE_INLINE void keep(int32_t* p, Peak a) { vst1_s32(p, a.v); }
+// A factor that stays in a register: GCC would build one that it knows anew for each tick.
+REENCODE_INLINE float32x2_t factor(float k)
+{
+    float32x2_t v = vdup_n_f32(k);
+    __asm__("" : "+w"(v));
+    return v;
+}
 // Rounds to 12 bits and writes the frame.
 REENCODE_INLINE void put(uint32_t* at, Pair x, Peak& peak)
 {
-    const int32x2_t whole = vsub_s32(vcvt_s32_f32(vadd_f32(vmul_n_f32(x, kFullScale), vdup_n_f32(2048.5f))), vdup_n_s32(2048));
+    const int32x2_t whole = vsub_s32(vcvt_s32_f32(vadd_f32(vmul_f32(x, factor(kFullScale)), vdup_n_f32(2048.5f))), vdup_n_s32(2048));
     peak.v = vmax_s32(peak.v, vabs_s32(whole));
     const int16x4_t narrow = vmovn_s32(vcombine_s32(whole, whole));
 #if REENCODE_TSAN
@@ -74,8 +81,8 @@ REENCODE_INLINE int32x2_t sixteenths(const uint32_t* m, uint32_t left, uint32_t 
     return halves(vmlal_s16(vmull_s16(two(m, left), vld1_s16(kLeftShare[left & 15])), two(m, right), vld1_s16(kRightShare[right & 15])));
 }
 REENCODE_INLINE int32x2_t sixteenths(const uint32_t* m, uint32_t place) { return halves(vmull_s16(two(m, place), vld1_s16(kShare[place & 15]))); }
-REENCODE_INLINE Pair played(int32x2_t x) { return vmul_n_f32(vcvt_f32_s32(x), 1.0f / kFullScale); }
-REENCODE_INLINE F4 played(int32x2_t a, int32x2_t b) { return {vmulq_n_f32(vcvtq_f32_s32(vrshrq_n_s32(vcombine_s32(a, b), 4)), 1.0f / kFullScale)}; }
+REENCODE_INLINE Pair played(int32x2_t x) { return vmul_f32(vcvt_f32_s32(x), factor(1.0f / kFullScale)); }
+REENCODE_INLINE F4 played(int32x2_t a, int32x2_t b) { return {vmulq_lane_f32(vcvtq_f32_s32(vrshrq_n_s32(vcombine_s32(a, b), 4)), factor(1.0f / kFullScale), 0)}; }
 REENCODE_INLINE Pair get(const uint32_t* m, uint32_t left, uint32_t right) { return played(vrshr_n_s32(sixteenths(m, left, right), 4)); }
 REENCODE_INLINE Pair get(const uint32_t* m, uint32_t place) { return played(vrshr_n_s32(sixteenths(m, place), 4)); } // both sides from one place
 // Two at once: the first pair is the lower half.
@@ -139,8 +146,8 @@ constexpr uint32_t kPlaces20 = 0xfffff; // 16 bits of place and 4 between
 #if REENCODE_NEON
 REENCODE_INLINE Pair twelve(Pair x)
 {
-    const int32x2_t whole = vsub_s32(vcvt_s32_f32(vadd_f32(vmul_n_f32(x, kFullScale), vdup_n_f32(16384.5f))), vdup_n_s32(16384));
-    return vmul_n_f32(vcvt_f32_s32(whole), 1.0f / kFullScale);
+    const int32x2_t whole = vsub_s32(vcvt_s32_f32(vadd_f32(vmul_f32(x, factor(kFullScale)), vdup_n_f32(16384.5f))), vdup_n_s32(16384));
+    return vmul_f32(vcvt_f32_s32(whole), factor(1.0f / kFullScale));
 }
 REENCODE_INLINE Pair pairOf(float l, float r)
 {
@@ -169,16 +176,100 @@ REENCODE_INLINE uint32_t hash(uint32_t k)
 }
 } // namespace
 
-// Half a frame, in which the input goes straight from `from` to `to`. The output is what the converter holds, averaged over
-// the half frame: each tick moves it for the rest of that time.
+// Half frames, one after the other, in each of which the input goes straight from one pair of `line` to the next. The output
+// is what the converter holds, averaged over each half frame: every tick moves it for the rest of that time.
 //
-// A Core is made for the half frame and its n ticks. now(at) is what the converter holds after the tick at that place,
-// done(at) puts away what it needs for the next half frame. One with kSparse is asked no more than once in each half frame.
+// A Core is made for some ticks. now(at) is what the converter holds after the tick at that place, done(at, ticks) puts away
+// what the next one needs. One with kSparse is asked no more than once in each half frame.
 //
-// Nearly always the clock goes forwards, writes, and stays in one stretch of the memory from the first tick to the last,
-// while no stretch waits to be cleared and nothing records. now<true>() may take all of that as given, and so may the first
-// loop; now<false>() and the second one may not.
-template <class Core> void Engine::run(Engine& e, const float* from, const float* to, float* out)
+// Nearly always the clock goes forwards and stays in one stretch of the memory from the first tick of a half frame to the
+// last, while no stretch waits to be cleared and nothing records. now<true>() may take all of that as given. passes() does
+// those, with or without writing. Everything else is in passesOther(), one half frame at a time, so that it costs the rest
+// nothing.
+template <class Core> void Engine::run(Engine& e, const float* line, float* out, int halves)
+{
+    if (e.usual_)
+        return e.writing_ ? passes<Core, true>(e, line, out, halves) : passes<Core, false>(e, line, out, halves);
+    for (; halves > 0; --halves, line += 2, out += 2)
+        passesOther<Core>(e, line, out);
+}
+
+template <class Core, bool writes> REENCODE_NOINLINE void Engine::passes(Engine& e, const float* line, float* out, int halves)
+{
+    uint32_t* const m = e.memory_->frames;
+    const uint64_t way = e.step_;
+    const float ofPhase = e.perTick_ * (1.0f / 4294967296.0f);
+    const Pair step = both(e.perTick_), one = both(1.0f);
+    for (;;)
+    {
+        const uint32_t bin = e.bin_;
+        uint64_t phase = e.phase_;
+        Core core(e, m);
+        Pair held = pairOf(e.held_);
+        Peak peak = peakOf(e.peak_);
+        uint32_t ticks = 0, at = 0;
+        for (; halves > 0; --halves, line += 2, out += 2)
+        {
+            const uint64_t after = phase + way;
+            const uint32_t from = static_cast<uint32_t>(phase >> 48);
+            uint32_t n = static_cast<uint32_t>(after >> 48) - from; // a huge number past the end of the memory
+            if (n == 0)
+            {
+                phase = after;
+                keep(out, held);
+                continue;
+            }
+            if (__builtin_expect(writes ? (from + 1) / kBinFrames != bin || (from + n) / kBinFrames != bin : n > 0xffff, 0))
+                break;
+            const Pair start = pairOf(line), rise = minus(pairOf(line + 2), start);
+            Pair t = both(static_cast<float>(~static_cast<uint32_t>(phase >> 16)) * ofPhase), moved = both(0.0f);
+            phase = after;
+            ticks += n;
+            at = from;
+            do
+            {
+                ++at;
+                t = least(t, one);
+                if (writes)
+                    put(m + at, plusTimes(start, rise, t), peak);
+                if (! Core::kSparse || n == 1)
+                {
+                    const Pair now = core.template now<true>(at);
+                    moved = plusTimes(moved, minus(now, held), t);
+                    held = now;
+                }
+                t = plus(t, step);
+            } while (--n);
+            keep(out, minus(held, moved));
+        }
+        e.phase_ = phase;
+        keep(e.held_, held);
+        if (ticks != 0)
+        {
+            keep(e.peak_, peak);
+            e.last_ = at;
+            core.done(at, ticks);
+            e.view_.write.store(at, std::memory_order_relaxed);
+        }
+        if (halves == 0)
+            return;
+        passesOther<Core>(e, line, out); // over the edge
+        if (--halves == 0)
+            return;
+        line += 2;
+        out += 2;
+    }
+}
+
+// Whether the clock's next n ticks stay in the stretch that is written and recorded, and pass neither end of the memory.
+REENCODE_INLINE bool Engine::steady(uint32_t c, uint32_t n) const
+{
+    const uint32_t turn = reversed_ ? 0xffff : 0, first = ((c + 1) & 0xffff) ^ turn, last = (c + n) ^ turn;
+    return first / kBinFrames == last / kBinFrames && last != 0 && (! writing_ || first / kBinFrames == bin_) &&
+           (! shadow_ || speaks_ || (first / kBinFrames == shadowBin_ && shadowLeft_ >= static_cast<int>(n)));
+}
+
+template <class Core> REENCODE_NOINLINE void Engine::passesOther(Engine& e, const float* line, float* out)
 {
     const uint64_t before = e.phase_, after = before + e.step_;
     e.phase_ = after;
@@ -189,38 +280,53 @@ template <class Core> void Engine::run(Engine& e, const float* from, const float
         keep(out, held);
         return;
     }
-    const Pair start = pairOf(from), way = minus(pairOf(to), start);
+    const uint32_t ticks = n, turn = e.reversed_ ? 0xffff : 0;
+    const Pair start = pairOf(line), rise = minus(pairOf(line + 2), start);
     const float perTick = e.perTick_, first = static_cast<float>(~static_cast<uint32_t>(before >> 16)) * (perTick * (1.0f / 4294967296.0f));
-    uint32_t c = static_cast<uint32_t>(before >> 48);
+    // Forwards, a frame can be read as soon as it is written. Backwards, the place of the clock holds the oldest one.
+    const bool writes = e.writing_ && turn == 0, writesAfter = e.writing_ && turn != 0, records = e.shadow_ != nullptr && ! e.speaks_;
     uint32_t* const m = e.memory_->frames;
-    Core core(e, m, n);
+    uint32_t c = static_cast<uint32_t>(before >> 48), at = e.last_;
+    Core core(e, m);
     Pair moved = both(0.0f);
     Peak peak = peakOf(e.peak_);
-    uint32_t at;
-    if (__builtin_expect(e.usual_ && ((c + 1) & 0xffff) / kBinFrames == e.bin_ && (c + n) / kBinFrames == e.bin_, 1))
+    if (e.steady(c, n))
     {
-        at = c;
+        uint32_t* const shadow = records ? e.shadow_->frames : nullptr;
+        alignas(8) int32_t loudest[2] = {static_cast<int32_t>(e.shadowMost_), 0};
+        Peak recorded = peakOf(loudest);
+        const Pair step = both(perTick), one = both(1.0f), minusOne = both(-1.0f);
         Pair t = both(first);
-        const Pair step = both(perTick), one = both(1.0f);
         do
         {
-            ++at;
+            ++c;
+            at = c ^ turn;
             t = least(t, one);
-            put(m + at, plusTimes(start, way, t), peak);
+            if (writes)
+                put(m + at, plusTimes(start, rise, t), peak);
             if (! Core::kSparse || n == 1)
             {
-                const Pair now = core.template now<true>(at);
+                const Pair now = core.template now<false>(at);
                 moved = plusTimes(moved, minus(now, held), t);
                 held = now;
             }
+            if (records) // some cores go beyond what twelve bits hold
+                put(shadow + at, least(most(held, minusOne), one), recorded);
+            if (writesAfter)
+                put(m + at, plusTimes(start, rise, t), peak);
             t = plus(t, step);
         } while (--n);
+        if (records)
+        {
+            keep(loudest, recorded);
+            e.shadowMost_ = static_cast<uint32_t>(loudest[0] > loudest[1] ? loudest[0] : loudest[1]);
+            e.shadow_->loud[e.shadowBin_] = static_cast<uint16_t>(e.shadowMost_);
+            e.shadowLeft_ -= static_cast<int>(ticks);
+        }
     }
     else
     {
-        const uint32_t turn = e.reversed_ ? 0xffff : 0;
         float t = first;
-        at = e.last_;
         do
         {
             c = (c + 1) & 0xffff;
@@ -238,30 +344,29 @@ template <class Core> void Engine::run(Engine& e, const float* from, const float
                     e.enterBin(bin, at);
                     peak = peakOf(e.peak_);
                 }
-                put(m + at, plusTimes(start, way, t), peak);
+                put(m + at, plusTimes(start, rise, t), peak);
                 if (at == 0)
                     putWord(m + kFrames, m[0]);
             };
-            // Forwards, a frame can be read as soon as it is written. Backwards, the place of the clock holds the oldest one.
-            if (e.writing_ && turn == 0)
+            if (writes)
                 write();
             const Pair now = ! Core::kSparse || n == 1 ? core.template now<false>(at) : held;
             moved = plusTimes(moved, minus(now, held), t);
             held = now;
-            if (__builtin_expect(e.shadow_ != nullptr, 0) && ! e.speaks_)
+            if (records)
             {
                 alignas(16) float both[2];
                 keep(both, now);
                 e.record(at, both);
             }
-            if (e.writing_ && turn != 0)
+            if (writesAfter)
                 write();
             t += perTick;
         } while (--n);
     }
     keep(e.peak_, peak);
     e.last_ = at;
-    core.done(at);
+    core.done(at, ticks);
     keep(e.held_, held);
     keep(out, minus(held, moved));
     e.view_.write.store(at, std::memory_order_relaxed);
