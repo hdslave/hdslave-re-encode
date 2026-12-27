@@ -4,7 +4,7 @@
 // declares one location of kind PLUGIN (no path), lists each one with its key, and names the plug-in it belongs to.
 // Projects store the keys: keep them, even when a program gets another name.
 //
-// Written for this plug-in. What the numbers mean: README.md, "The instructions".
+// Written for this plug-in. What the numbers mean: README.md, "The cores".
 #include "programs.h"
 
 #include "dsp/engine.h"

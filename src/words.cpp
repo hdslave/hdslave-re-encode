@@ -36,7 +36,7 @@ const Core kCore[kCores] = {
        {"OR", "sets the set bits of the address: pieces are skipped, later ones repeat"},
        {"XOR", "flips the set bits of the address: pieces trade places. 1fff plays eighths backwards"},
        {"MSK", "high byte: one bit for each eighth in which instruction 1 works. low byte: delay"},
-       {"SUB", "delay. high byte: left, low byte: right, both on a scale that doubles every 10"}}}},
+       {"SUB", "delay. high byte: left, low byte: right. from 80 up, 10 more is twice as long"}}}},
     {"BIT",
      "works on the 12 bits of each sample. digit 1 delays by sixteenths",
      {{kNop,
@@ -99,6 +99,10 @@ int whole(double v) { return static_cast<int>(v + 0.5); }
 struct Text
 {
     char at[20];
+};
+struct Phrase
+{
+    char at[40];
 };
 Text time(double ticks, double clock)
 {
@@ -200,8 +204,12 @@ void comment(const double* p, int slot, double clock, char* out, size_t size)
     if (op == 0 && core != kVox) // whose digits shape the mouth in any case
         return say("%s", core == kSeq || core == kTap ? "off" : "no operation");
     const bool second = slot == 1, address = core == kCpu || (core == kUsr && second);
-    // These two go by the address: with a clock that runs backwards, what lies behind a place is still to come round.
-    const auto late = [&](int byte) { return address && p[iReverse] > 0.5 && byte ? kFrames - delay(byte) : delay(byte); };
+    // Backwards, the place of the clock holds the oldest sound. Two cores go by the address, and what lies behind that is
+    // still to come round. The others read in the direction the clock came from, and the grains never at its place.
+    const auto late = [&](int byte) {
+        const double by = delay(byte);
+        return p[iReverse] < 0.5 || core == kPit ? by : address ? kFrames - by : byte ? by : static_cast<double>(kFrames);
+    };
     if (second && op == kSub && core != kBit && core != kSeq && core != kTap && core != kVox)
         return say("delay %s | %s", time(late(high), clock).at, time(late(low), clock).at);
     if (address)
@@ -221,11 +229,18 @@ void comment(const double* p, int slot, double clock, char* out, size_t size)
         {
         case kOr: return word ? say("holds %s x%d", time(pieces(word).ticks, clock).at, pieces(word).times) : say("nothing is set");
         case kXor:
-            if (word == 0)
-                return say("nothing is set");
-            if ((word & (word + 1)) == 0) // all the lower bits
-                return say("backwards in %s", time(word + 1, clock).at);
-            return say("trades %s", time(pieces(word).ticks, clock).at);
+        {
+            const auto does = [&](int bits) {
+                Phrase s;
+                const bool lower = (bits & (bits + 1)) == 0; // all the bits below one
+                std::snprintf(s.at, sizeof s.at, "%s %s", lower ? "backwards in" : "trades", time(lower ? bits + 1 : pieces(bits).ticks, clock).at);
+                return s;
+            };
+            const int left = word & 0x7fff; // the top bit is for the right side only
+            if (word == left)
+                return word ? say("%s", does(word).at) : say("nothing is set");
+            return left ? say("left %s, right %s", does(left).at, does(word).at) : say("right %s", does(word).at);
+        }
         default: return low ? say("in %s, delay %s", eighths(high).at, time(late(low), clock).at) : say("in %s", eighths(high).at);
         }
     }
@@ -259,8 +274,8 @@ void comment(const double* p, int slot, double clock, char* out, size_t size)
         for (int w = word; w; w &= w - 1)
             ++n;
         if (op == 4)
-            return say("%s: %d reflections", second ? "right" : "left", n);
-        return say("%s: %d echoes, %s apart", second ? "right" : "left", n, time(8192 >> op, clock).at);
+            return say("%s: %d reflection%s", second ? "right" : "left", n, n == 1 ? "" : "s");
+        return say("%s: %d echo%s, steps of %s", second ? "right" : "left", n, n == 1 ? "" : "es", time(8192 >> op, clock).at);
     }
     case kRng:
         return say("%s %s, %d%%%s", second ? (op == 1 ? "ring" : op == 2 ? "bends at" : "tremolo") : "ring", often(ringRate(high) / 4294967296.0, clock).at, whole(low / 2.55),

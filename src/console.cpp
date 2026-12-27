@@ -363,7 +363,7 @@ void Console::run(const char* line)
     if (is("help"))
     {
         say(kAnswer, "and 2000        an operator of the core and its operand");
-        say(kAnswer, "2 all 3096      the same in the second row");
+        say(kAnswer, "2 sub e0e8      the same in the second row");
         say(kAnswer, "core bit        cpu bit seq tap rng pit vox usr");
         say(kAnswer, "= t*(t>>8&a)    a formula for usr, of t n a b");
         say(kAnswer, "mix 40          in out mix fb freq sync cycle filter ..");

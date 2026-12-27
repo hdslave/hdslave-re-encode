@@ -37,6 +37,9 @@
 namespace reencode
 {
 
+// Locale-independent ASCII floating-point parser (accepts '.' or ',' as decimal separator).
+bool readNumber(const char* text, double* out, const char** end);
+
 // One parameter, as the host sees it. Projects and presets store the id: never change or reuse one.
 struct ParamInfo
 {

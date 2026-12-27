@@ -269,6 +269,7 @@ void ReEncode::onLoaded(Load& load)
         bank.old = engine_.exchange(bank.memory);
         bank.taken = true;
     }
+    noted_.store(false, std::memory_order_release);
     changed_ = true;
     standing_ = false;
 }
@@ -346,15 +347,27 @@ ReEncode::Moment ReEncode::now() const
     return m;
 }
 
-void ReEncode::put(const Moment& here, const Moment& m)
+uint32_t ReEncode::diffMask(const Moment& a, const Moment& b)
+{
+    uint32_t mask = 0;
+    for (int k = 0; k < kProgramValues; ++k)
+        if (a.value[k] != b.value[k])
+            mask |= uint32_t(1) << k;
+    if (std::strcmp(a.name, b.name) != 0)
+        mask |= Step::kNameBit;
+    return mask;
+}
+
+void ReEncode::put(const Moment& here, const Moment& m, uint32_t mask)
 {
     {
         const Together all(*this);
         for (int k = 0; k < kProgramValues; ++k)
-            if (here.value[k] != m.value[k])
+            if ((mask >> k & 1) && here.value[k] != m.value[k])
                 editFromScreen(kInProgram[k], m.value[k], Gesture::Single, here.program);
     }
-    copyName(names_[here.program], m.name);
+    if ((mask & Step::kNameBit) != 0)
+        copyName(names_[here.program], m.name);
     tellNames();
     markDirty();
     wake();
@@ -366,8 +379,9 @@ bool ReEncode::change(const Moment& here, const Moment& to)
     if (! roomFor(kProgramValues)) // all of it, or nothing
         return false;
     collect(); // the step of a bounce that has just ended comes first
-    remember(here);
-    put(here, to);
+    const uint32_t mask = diffMask(here, to);
+    remember(here).mask = mask;
+    put(here, to, mask);
     return true;
 }
 
@@ -375,7 +389,7 @@ void ReEncode::rename(const char* name)
 {
     collect();
     const Moment here = now();
-    remember(here);
+    remember(here).mask = Step::kNameBit;
     copyName(names_[here.program], name);
     markDirty();
     screenChanged();
@@ -384,16 +398,17 @@ void ReEncode::rename(const char* name)
 void ReEncode::edit(const double* shown, uint32_t index, double value, Gesture gesture)
 {
     const int program = choiceOf(shown[pProgram]);
+    const int k = inProgram(index);
     const bool begins = gesture == Gesture::Begin || gesture == Gesture::Single;
-    if (inProgram(index) >= 0 && (begins || program != turned_)) // another program may have come under the finger
+    if (k >= 0 && (begins || program != turned_)) // another program may have come under the finger
     {
         collect(); // as in change()
         Moment before;
         before.program = turned_ = program;
-        for (int k = 0; k < kProgramValues; ++k)
-            before.value[k] = shown[kInProgram[k]];
+        for (int j = 0; j < kProgramValues; ++j)
+            before.value[j] = shown[kInProgram[j]];
         copyName(before.name, names_[program]);
-        remember(before);
+        remember(before).mask = uint32_t(1) << k;
     }
     editFromScreen(index, value, gesture, program);
     if (index == pCore || index == pProgram)
@@ -408,16 +423,30 @@ int ReEncode::latest(const std::vector<Step>& list, int program)
     return -1;
 }
 
-ReEncode::Step& ReEncode::remember(const Moment& before)
+void ReEncode::trimSteps(std::vector<Step>& list, bool withMemory)
 {
     constexpr size_t kMost = 64, kMostMemories = 4;
-    size_t memories = 0;
-    for (const Step& s : undo_)
-        memories += s.ticket != 0;
-    if (memories >= kMostMemories)
-        undo_.erase(std::find_if(undo_.begin(), undo_.end(), [](const Step& s) { return s.ticket != 0; }));
-    if (undo_.size() >= kMost)
-        undo_.erase(undo_.begin());
+    if (withMemory)
+    {
+        size_t memories = 0;
+        for (const Step& s : list)
+            memories += s.ticket != 0;
+        while (memories >= kMostMemories)
+        {
+            const auto it = std::find_if(list.begin(), list.end(), [](const Step& s) { return s.ticket != 0; });
+            if (it == list.end())
+                break;
+            list.erase(it);
+            --memories;
+        }
+    }
+    while (list.size() >= kMost)
+        list.erase(list.begin());
+}
+
+ReEncode::Step& ReEncode::remember(const Moment& before, bool withMemory)
+{
+    trimSteps(undo_, withMemory);
     const int here = before.program;
     redo_.erase(std::remove_if(redo_.begin(), redo_.end(), [here](const Step& s) { return s.program == here || s.all; }), redo_.end());
     undo_.emplace_back();
@@ -516,20 +545,35 @@ void ReEncode::goBack(bool undo, const Moment& now)
     from.erase(from.begin() + i);
     if (s.all)
     {
-        // What came after it belongs to programs that are gone now.
+        // What came after it belongs to programs that are gone now, except a recording that a wipe took.
+        std::unique_ptr<Memory> restoreMem = std::move(s.memory);
+        double restoreProtect = s.protect;
+        if (! restoreMem)
+            for (size_t j = static_cast<size_t>(i); j < from.size(); ++j)
+                if (from[j].memory)
+                {
+                    restoreMem = std::move(from[j].memory);
+                    restoreProtect = from[j].protect;
+                    break;
+                }
         from.erase(from.begin() + i, from.end());
         if (undo) // the steps before the bank stay
             to.clear();
         here.program = -1;
         here.all = everything();
-        to.push_back(std::move(here));
         bringAll(*s.all);
+        if (restoreMem)
+            playMemory(std::move(restoreMem), here, restoreProtect > 0.5);
+        trimSteps(to, here.ticket != 0);
+        to.push_back(std::move(here));
         return;
     }
+    here.mask = s.mask;
     const Together all(*this);
     if (s.memory)
         playMemory(std::move(s.memory), here, s.protect > 0.5);
-    put(here, s);
+    put(here, s, s.mask);
+    trimSteps(to, here.ticket != 0);
     to.push_back(std::move(here));
 }
 
@@ -623,7 +667,7 @@ void ReEncode::press(Action a)
         if (! empty)
             return;
         empty->measure();
-        playMemory(std::move(empty), remember(here), value(pProtect) > 0.5);
+        playMemory(std::move(empty), remember(here, true), value(pProtect) > 0.5);
         markDirty();
         return;
     }
@@ -714,7 +758,8 @@ void ReEncode::collect()
             before.value[iCore] = bounced_[1].load(std::memory_order_relaxed);
             before.value[iOp1] = bounced_[2].load(std::memory_order_relaxed);
             before.value[iOp2] = bounced_[3].load(std::memory_order_relaxed);
-            Step& step = remember(before);
+            Step& step = remember(before, true);
+            step.mask = (uint32_t(1) << iCore) | (uint32_t(1) << iOp1) | (uint32_t(1) << iOp2);
             step.protect = bounced_[4].load(std::memory_order_relaxed);
             step.ticket = back->ticket;
             step.memory = std::move(back);
@@ -732,6 +777,8 @@ void ReEncode::collect()
 void ReEncode::onMain()
 {
     collect();
+    if (noted_.exchange(false, std::memory_order_acquire))
+        markDirty();
     tellNames();
 }
 
@@ -776,6 +823,7 @@ void ReEncode::screenOpen(bool open)
 
 bool ReEncode::onActivate(double sampleRate)
 {
+    hostTail_ = static_cast<const clap_host_tail_t*>(host_->get_extension(host_, CLAP_EXT_TAIL));
     for (uint32_t i = 0; i < kValues; ++i)
         apply(i, heard(i));
     compile();
@@ -786,6 +834,7 @@ bool ReEncode::onActivate(double sampleRate)
     }
     else
         engine_.reset();
+    tailTold_ = engine_.tail();
     changed_ = false;
     heldCount_ = 0;
     std::memset(bend_, 0, sizeof bend_);
@@ -808,7 +857,13 @@ clap_process_status ReEncode::onProcess(const clap_process_t* p)
 {
     if (p->audio_outputs_count < 1 || ! p->audio_outputs[0].data32 || p->audio_outputs[0].channel_count < 1 ||
         ! p->audio_outputs[0].data32[0])
+    {
+        if (const clap_input_events_t* in = p->in_events)
+            for (uint32_t i = 0, n = in->size(in); i < n; ++i)
+                event(in->get(in, i), p->out_events);
         return CLAP_PROCESS_ERROR;
+    }
+    p->audio_outputs[0].constant_mask = 0;
     const uint32_t frames = p->frames_count;
 
     // An input that is missing is silent; one channel feeds both sides.
@@ -885,6 +940,16 @@ clap_process_status ReEncode::onProcess(const clap_process_t* p)
             screenChanged();
     }
 
+    const uint32_t tail = engine_.tail();
+    const bool endlessNow = tail >= static_cast<uint32_t>(INT32_MAX);
+    const bool endlessWas = tailTold_ >= static_cast<uint32_t>(INT32_MAX);
+    if (endlessNow != endlessWas || (! endlessNow && (tail > tailTold_ + 4096 || tail + tailTold_ / 4 < tailTold_)))
+    {
+        tailTold_ = tail;
+        if (hostTail_ && hostTail_->changed)
+            hostTail_->changed(host_);
+    }
+
     const bool heard = engine_.view().heard.load(std::memory_order_relaxed) && ! standing_;
     constexpr uint32_t kSettled = 60; // pictures after the last sound: the meters are down
     const bool open = screenOpen_.load(std::memory_order_relaxed);
@@ -895,7 +960,7 @@ clap_process_status ReEncode::onProcess(const clap_process_t* p)
         if (sinceDrawn_ >= static_cast<uint32_t>(sampleRate_) / 30)
         {
             sinceDrawn_ = 0;
-            stillFor_ = heard ? 0 : std::min(stillFor_ + 1, 1000u);
+            stillFor_ = heard || (engine_.bouncing() && ! standing_) ? 0 : std::min(stillFor_ + 1, 1000u);
             if (stillFor_ < kSettled)
                 screenChanged();
         }
@@ -934,7 +999,7 @@ void ReEncode::event(const clap_event_header_t* e, const clap_output_events_t* o
     {
         const auto* n = reinterpret_cast<const clap_event_note_t*>(e);
         if (n->key >= 0 && n->key < 128)
-            noteOn(n->port_index, n->channel, n->key, n->note_id);
+            noteOn(n->port_index, n->channel, n->key, n->note_id, e->time, out);
         break;
     }
     case CLAP_EVENT_NOTE_OFF:
@@ -962,7 +1027,7 @@ void ReEncode::event(const clap_event_header_t* e, const clap_output_events_t* o
         const auto* m = reinterpret_cast<const clap_event_midi_t*>(e);
         const int kind = m->data[0] & 0xf0, channel = m->data[0] & 0x0f;
         if (kind == 0x90 && m->data[2] > 0)
-            noteOn(m->port_index, channel, m->data[1] & 0x7f, -1);
+            noteOn(m->port_index, channel, m->data[1] & 0x7f, -1, e->time, out);
         else if (kind == 0x80 || kind == 0x90)
             noteOff(m->port_index, channel, m->data[1] & 0x7f, -1, e->time, out);
         else if (kind == 0xb0 && (m->data[1] == 120 || m->data[1] == 123))
@@ -973,18 +1038,41 @@ void ReEncode::event(const clap_event_header_t* e, const clap_output_events_t* o
             bend_[channel] = static_cast<float>(bend) * (2.0f / 8192.0f);
             tune();
         }
-        else if (kind == 0xc0 && m->data[1] < kPrograms)
+        else if (kind == 0xc0 && m->data[1] < kPrograms && m->data[1] != current_)
+        {
             setFromSound(pProgram, m->data[1]);
+            noted();
+        }
         break;
     }
     default: break;
     }
 }
 
-void ReEncode::noteOn(int port, int channel, int key, int id)
+void ReEncode::noted()
+{
+    if (! noted_.exchange(true, std::memory_order_release) && host_->request_callback)
+        host_->request_callback(host_);
+}
+
+void ReEncode::sendNoteEnd(const Held& h, uint32_t time, const clap_output_events_t* out)
+{
+    if (! out || ! out->try_push)
+        return;
+    clap_event_note_t end{};
+    end.header = {sizeof end, time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_END, 0};
+    end.note_id = h.id;
+    end.port_index = h.port;
+    end.channel = h.channel;
+    end.key = h.key;
+    out->try_push(out, &end.header);
+}
+
+void ReEncode::noteOn(int port, int channel, int key, int id, uint32_t time, const clap_output_events_t* out)
 {
     if (heldCount_ == kMostHeld) // forget the oldest
     {
+        sendNoteEnd(held_[0], time, out);
         std::memmove(held_, held_ + 1, sizeof(Held) * (kMostHeld - 1));
         --heldCount_;
     }
@@ -999,10 +1087,20 @@ void ReEncode::noteOn(int port, int channel, int key, int id)
         const int bit = up & 31;
         const Param byte = kBytes[bit / 8];
         setFromSound(byte, choiceOf(heard(byte)) ^ (0x80 >> (bit % 8)));
+        noted();
         screenChanged();
         break;
     }
-    case kNotesProgram: setFromSound(pProgram, (up % kPrograms + kPrograms) % kPrograms); break;
+    case kNotesProgram:
+    {
+        const int to = (up % kPrograms + kPrograms) % kPrograms;
+        if (to != current_)
+        {
+            setFromSound(pProgram, to);
+            noted();
+        }
+        break;
+    }
     case kNotesRestart:
         if (ready_ && ! standing_)
             engine_.restart(false);
@@ -1025,16 +1123,7 @@ void ReEncode::noteOff(int port, int channel, int key, int id, uint32_t time, co
             held_[kept++] = h;
             continue;
         }
-        if (out && out->try_push)
-        {
-            clap_event_note_t end{};
-            end.header = {sizeof end, time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_END, 0};
-            end.note_id = h.id;
-            end.port_index = h.port;
-            end.channel = h.channel;
-            end.key = h.key;
-            out->try_push(out, &end.header);
-        }
+        sendNoteEnd(h, time, out);
     }
     heldCount_ = kept;
     tune();
@@ -1235,7 +1324,7 @@ bool ReEncode::loadPreset(const char* key)
     read(s);
     Moment before;
     copyProgram(s, names_, i, before);
-    remember(before);
+    remember(before).mask = Step::kAllMask;
     copyName(names_[i], kFactory[i].name);
     double v[kProgramValues];
     valuesOf(kFactory[i], v);

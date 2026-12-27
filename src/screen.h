@@ -30,7 +30,7 @@ class ReEncodeScreen
     bool touch(int32_t phase, int32_t x, int32_t y);
     bool selectorTurn(int32_t delta);
     bool selectorPush();
-    int page() const { return tab_ < kPages ? tab_ : kPageCode; } // of the encoders
+    int page() const { return page_; } // of the encoders
     void bounced(); // a recording took the memory's place
 
     static const sixteen_plugin_screen_t kVersion2;
@@ -141,6 +141,7 @@ class ReEncodeScreen
     bool valid_ = false;
     Look shown_ = {};
     int tab_ = kCode, over_ = kNothing;
+    int page_ = kPageCode; // of the encoders: that of the tab, or of the one before when it has none
     int bank_ = 0, bankOf_ = -1; // the ten that are shown, and the program they were chosen for
     int file_ = 0;               // the first of the files that are shown
     std::vector<std::string> files_;

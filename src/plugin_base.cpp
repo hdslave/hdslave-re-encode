@@ -11,6 +11,84 @@
 namespace reencode
 {
 
+bool readNumber(const char* text, double* out, const char** end)
+{
+    if (! text || ! out)
+        return false;
+    const char* p = text;
+    while (*p == ' ' || *p == '\t')
+        ++p;
+    bool neg = false;
+    if (*p == '-' || *p == '+')
+        neg = *p++ == '-';
+    double v = 0.0;
+    int digits = 0, sig = 0, exp = 0;
+    bool sawDot = false;
+    while (*p)
+    {
+        if (*p >= '0' && *p <= '9')
+        {
+            const int d = *p - '0';
+            ++digits;
+            if (sig < 18)
+            {
+                if (sig > 0 || d != 0)
+                    ++sig;
+                v = v * 10.0 + d;
+                if (sawDot)
+                    --exp;
+            }
+            else if (! sawDot)
+                ++exp;
+            ++p;
+        }
+        else if (! sawDot && (*p == '.' || *p == ','))
+        {
+            sawDot = true;
+            ++p;
+        }
+        else
+            break;
+    }
+    if (digits == 0)
+        return false;
+    if (*p == 'e' || *p == 'E')
+    {
+        const char* ep = p + 1;
+        bool eneg = false;
+        if (*ep == '-' || *ep == '+')
+            eneg = *ep++ == '-';
+        int edigits = 0, eval = 0;
+        while (*ep >= '0' && *ep <= '9')
+        {
+            ++edigits;
+            if (eval < 10000)
+                eval = eval * 10 + (*ep - '0');
+            ++ep;
+        }
+        if (edigits > 0)
+        {
+            exp += eneg ? -eval : eval;
+            p = ep;
+        }
+    }
+    if (v != 0.0)
+    {
+        if (exp > 320)
+            return false;
+        if (exp < -350)
+            v = 0.0;
+        else if (exp != 0)
+            v *= std::pow(10.0, exp);
+    }
+    if (! std::isfinite(v))
+        return false;
+    *out = neg ? -v : v;
+    if (end)
+        *end = p;
+    return true;
+}
+
 void installGlue(clap_plugin_t& p); // the CLAP entry points, at the end of this file
 
 PluginBase::PluginBase(const clap_host_t* host, const PluginDef& def) : host_(host), def_(def)
@@ -627,6 +705,7 @@ struct Glue
         const int i = self(p).indexOf(id);
         if (i < 0 || size == 0 || ! out)
             return false;
+        v = self(p).clamp(static_cast<uint32_t>(i), v);
         const ParamInfo& d = self(p).def_.params[i];
         if (self(p).textOf(static_cast<uint32_t>(i), v, out, size))
             return true;
@@ -654,9 +733,8 @@ struct Glue
         }
         else
         {
-            char* end = nullptr;
-            v = std::strtod(text, &end);
-            if (end == text)
+            const char* end = nullptr;
+            if (! readNumber(text, &v, &end) || end == text)
                 return false;
         }
         *out = self(p).clamp(static_cast<uint32_t>(i), v);

@@ -54,9 +54,8 @@ Names namesOf(uint32_t p)
 // The number at the start of a text, and what comes after it.
 bool number(const char* text, double* out, const char** rest)
 {
-    char* end = nullptr;
-    *out = std::strtod(text, &end);
-    if (end == text || ! std::isfinite(*out))
+    const char* end = nullptr;
+    if (! readNumber(text, out, &end) || end == text)
         return false;
     while (*end == ' ')
         ++end;

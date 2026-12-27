@@ -164,6 +164,8 @@ void ReEncodeScreen::close()
 void ReEncodeScreen::turnTo(int tab, int over)
 {
     tab_ = tab;
+    if (tab < kPages)
+        page_ = tab;
     over_ = over;
     valid_ = false;
     plugin_.screenChanged();
@@ -244,7 +246,7 @@ bool ReEncodeScreen::differs(int panel, const Look& a, const Look& b) const
         return std::any_of(list.begin(), list.end(), [&](uint32_t p) { return a.v[p] != b.v[p]; });
     };
     const bool clock = a.hertz != b.hertz || changed({pSync, pCycle});
-    const bool code = changed({pCore, pOp1, pHigh1, pLow1, pOp2, pHigh2, pLow2, pText, pText + 1, pText + 2, pText + 3, pText + 4, pText + 5, pText + 6, pText + 7});
+    const bool code = changed({pCore, pOp1, pHigh1, pLow1, pOp2, pHigh2, pLow2, pReverse, pText, pText + 1, pText + 2, pText + 3, pText + 4, pText + 5, pText + 6, pText + 7});
     switch (panel)
     {
     case kStatus: return clock || a.names != b.names || changed({pProgram});
@@ -391,8 +393,8 @@ void ReEncodeScreen::drawStatus(Canvas& c, const Look& v)
     std::snprintf(s, sizeof s, "%c%d %s", 'a' + program / 10, program % 10, name);
     c.text(r.x, r.y, s, 2, kText);
     const double hz = static_cast<double>(v.hertz);
-    if (hz <= 1.0)
-        std::snprintf(s, sizeof s, "no clock yet");
+    if (hz <= 1.0) // a free one that stands, or the song has not told its tempo
+        std::snprintf(s, sizeof s, choice(v.v[pSync]) == kSyncOff ? "0hz" : "no clock yet");
     else
     {
         const double seconds = kFrames / hz;
@@ -454,7 +456,7 @@ void ReEncodeScreen::drawInstruction(Canvas& c, int slot, const Look& v)
     const int below = at(0, top + 49, 1, 1).y;
     c.text(at(8, 0, 1, 1).x, below, ";", 2, kFaint);
     const int from = at(29, 0, 1, 1).x;
-    if (op && digitName(core, 0))
+    if (op && digitName(core, 0) && ! (core == kVox && choice(program[iOp1]) == 0)) // a voice without a mouth has no use for them
     {
         lowered(s, sizeof s, core == kSeq ? op == 2 ? "every 2nd" : op == 3 ? "every 4th" : op == 4 ? "at random" : "always" : opName(core, slot, op));
         c.text(from, below, s, 2, kSoft);
@@ -665,7 +667,10 @@ void ReEncodeScreen::drawBank(Canvas& c, const Look& v)
         const char* rest = s + cut;
         while (*rest == ' ')
             ++rest;
-        std::snprintf(line, sizeof line, "%s", rest);
+        if (std::strlen(rest) > kLetters)
+            std::snprintf(line, sizeof line, "%.*s..", kLetters - 2, rest);
+        else
+            std::snprintf(line, sizeof line, "%s", rest);
         c.text(a.x + 6, a.y + 46, line, 2, on ? kGround : kText);
     }
 }
@@ -928,8 +933,12 @@ void ReEncodeScreen::act(const Target& t)
         // From the song's clock to a free one at the speed it had, to go on from there.
         if (const float hz = plugin_.view().clock.load(std::memory_order_relaxed); t.param == pSync && t.value == kSyncOff && now > 0.5 && hz > 1.0f)
         {
-            edit(v, pFreq, clockKnob(static_cast<double>(hz)));
-            plugin_.shown(v);
+            const ReEncode::Moment here = plugin_.now();
+            ReEncode::Moment to = here;
+            to.value[iFreq] = clockKnob(static_cast<double>(hz));
+            to.value[iSync] = kSyncOff;
+            plugin_.change(here, to); // one step for undo
+            break;
         }
         edit(v, t.param, t.value);
         break;
@@ -949,6 +958,8 @@ void ReEncodeScreen::act(const Target& t)
         }
         // The list of cores is on CODE, wherever its key was pressed.
         turnTo(t.value == kCoreList ? static_cast<int>(kCode) : tab_, over_ == t.value ? kNothing : t.value);
+        if (t.value == kCoreList)
+            plugin_.suggestPage(static_cast<uint32_t>(page()));
         break;
     case Target::kCore:
         plugin_.takeCore(t.value);
@@ -1078,11 +1089,11 @@ bool ReEncodeScreen::touch(int32_t phase, int32_t x, int32_t y)
     }
     if (! down_)
         return false;
-    // A finger that only rests drifts by a few pixels, and sometimes by twenty.
-    if (! dragging_ && std::abs(x - startX_) > 24)
+    constexpr int kRests = 24; // a finger that only rests drifts by a few pixels, and sometimes by twenty
+    if (! dragging_ && std::abs(x - startX_) > kRests)
     {
         dragging_ = true;
-        startFrom(x);
+        startFrom(startX_ + (x > startX_ ? kRests : -kRests)); // a quick one may come as a single move
         slide(target_, x, SIXTEEN_TOUCH_DOWN);
     }
     if (dragging_)
@@ -1100,7 +1111,7 @@ bool ReEncodeScreen::selectorTurn(int32_t delta)
 {
     double v[kValues];
     plugin_.shown(v);
-    const double next = std::clamp(v[pProgram] + (delta > 0 ? 1.0 : delta < 0 ? -1.0 : 0.0), 0.0, kPrograms - 1.0);
+    const double next = std::clamp(v[pProgram] + delta, 0.0, kPrograms - 1.0);
     const bool turned = next != v[pProgram];
     edit(v, pProgram, next);
     return turned;

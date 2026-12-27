@@ -132,9 +132,8 @@ struct Reader
 
 bool numberIn(const std::string& s, double* v)
 {
-    char* e = nullptr;
-    *v = std::strtod(s.c_str(), &e);
-    return e != s.c_str() && std::isfinite(*v);
+    const char* e = nullptr;
+    return readNumber(s.c_str(), v, &e) && e != s.c_str();
 }
 
 struct Choice
@@ -385,6 +384,31 @@ const char* loadBank(const std::string& name, BankFile& bank)
     if (name.empty() || name.find('/') != std::string::npos)
         return "no such bank";
     std::unique_ptr<std::FILE, int (*)(std::FILE*)> f(std::fopen((folder + name + kEnd).c_str(), "rb"), std::fclose);
+    if (! f)
+    {
+        std::string match;
+        if (DIR* const d = opendir(folder.c_str()))
+        {
+            const size_t end = sizeof kEnd - 1;
+            const size_t want = name.size() + end;
+            while (const dirent* e = readdir(d))
+            {
+                const std::string n = e->d_name;
+                if (n.size() != want || strcasecmp(n.c_str() + name.size(), kEnd) != 0)
+                    continue;
+                if (std::strncmp(n.c_str(), name.c_str(), name.size()) == 0)
+                {
+                    match = n;
+                    break;
+                }
+                if (match.empty() && strncasecmp(n.c_str(), name.c_str(), name.size()) == 0)
+                    match = n;
+            }
+            closedir(d);
+        }
+        if (! match.empty())
+            f.reset(std::fopen((folder + match).c_str(), "rb"));
+    }
     if (! f)
         return "no such bank";
     std::string text(kLargest + 1, '\0');

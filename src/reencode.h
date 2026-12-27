@@ -139,6 +139,10 @@ class ReEncode final : public PluginBase
     };
     struct Step : Moment // of the history
     {
+        static_assert(kProgramValues < 31, "mask");
+        static constexpr uint32_t kNameBit = uint32_t(1) << kProgramValues;
+        static constexpr uint32_t kAllMask = (uint32_t(1) << (kProgramValues + 1)) - 1;
+        uint32_t mask = 0;              // which values of the program (and its name) this step owns
         double protect = -1.0;          // below 0: it did not change
         uint32_t ticket = 0;            // of the memory that belongs to it, 0: none does
         std::unique_ptr<Memory> memory; // once the sound has given it back
@@ -149,8 +153,10 @@ class ReEncode final : public PluginBase
     void changeProgram(int to);
     void read(State& s) const;
     static void copyProgram(const State& s, const char (*names)[kNameSize], int program, Moment& m);
-    void put(const Moment& here, const Moment& m);
-    Step& remember(const Moment& before); // for UNDO, ahead of an edit
+    static uint32_t diffMask(const Moment& a, const Moment& b);
+    static void trimSteps(std::vector<Step>& list, bool withMemory);
+    void put(const Moment& here, const Moment& m, uint32_t mask);
+    Step& remember(const Moment& before, bool withMemory = false); // for UNDO, ahead of an edit
     static int latest(const std::vector<Step>& list, int program);
     void goBack(bool undo, const Moment& now);
     void bringAll(const BankFile& bank);
@@ -159,12 +165,20 @@ class ReEncode final : public PluginBase
     bool made_ = false; // the constructor is done
     bool waiting() const; // for a memory to come back
     void tellNames();
+    void noted();
     void cancelBounce();
     void finishBounce();
     void compile();
     void takeControls();
     void event(const clap_event_header_t* e, const clap_output_events_t* out);
-    void noteOn(int port, int channel, int key, int id);
+    struct Held
+    {
+        int32_t id;
+        int16_t port, channel, key;
+        float tuning;
+    };
+    static void sendNoteEnd(const Held& h, uint32_t time, const clap_output_events_t* out);
+    void noteOn(int port, int channel, int key, int id, uint32_t time, const clap_output_events_t* out);
     void noteOff(int port, int channel, int key, int id, uint32_t time, const clap_output_events_t* out);
     void tune();
     void settle();
@@ -195,14 +209,11 @@ class ReEncode final : public PluginBase
     uint32_t packedOf_ = 0, packedAt_ = 0; // its number and edition
 
     std::atomic<bool> screenOpen_{false};
+    std::atomic<bool> noted_{false};
 
     // [audio]
-    struct Held
-    {
-        int32_t id;
-        int16_t port, channel, key;
-        float tuning;
-    };
+    const clap_host_tail_t* hostTail_ = nullptr;
+    uint32_t tailTold_ = 0;
     static constexpr int kMostHeld = 32;
     Held held_[kMostHeld];
     int heldCount_ = 0;
