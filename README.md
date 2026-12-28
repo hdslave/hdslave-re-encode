@@ -22,12 +22,12 @@ Hardware testing is still pending. Keep a copy of your project before saving it 
 
 ## First steps
 
-1. Put re:encode in a track's effect slot and play a loop. The first program is a quarter-note echo.
-2. Turn the selector to go through the thirty programs. Bank A is echoes, B plays with the beat, C is ruin and the other cores.
-3. Try **A1 Crossed Echo**. Drag **mix** in the header to blend in the echoes. On **signal**, raise **duck** to
+1. Put re:encode in a track's effect slot and play a loop. A0 plays a quarter on the left and a dotted eighth on the right.
+2. Turn the selector to go through the thirty programs. A has dub echoes and taps, B cuts up the beat and C moves the pitch and clock.
+3. Try **A1 Low Orbit**. Drag **mix** in the header to blend in the echoes. On **signal**, raise **duck** to
    hear the kick more clearly between repeats.
-4. Try **B8 Step Edit** for two bars. Listen for a short roll in each bar and a longer fill every other bar.
-   Tap a step caption such as **half** to advance it to the next action.
+4. Try **B8 Borrowed Time** for two bars. Listen for a short roll in each bar and a longer fill every other bar.
+   Tap a step caption such as **back** to advance it to the next action.
 5. On **code**, tap a bit. Tap an instruction's name for the next operator, and slide sideways on its digits to turn them.
 6. Tap **core cpu** and choose another core. The same two instructions then do something else.
 7. On **clock**, tap **free** and drag on the ruler. Slow clocks sound dark and gritty and make every delay longer.
@@ -39,12 +39,12 @@ with sync on, the song says where in the memory it is. RESET empties it then and
 
 ## Play the bits and the clock
 
-Start on **B0 Say It Twice** in a fresh instance. On **tty**, enter `and 0000 xor 0000`, then `mix 81`, `fb 39`
-and `flip on` as separate commands. This gives you one bar to play. For a darker tail, try `place feedback`
-and `filter lp 3750`. Keep Duck at zero.
+Start on **B0 Side Step**. The top row repeats an eighth. The lower row swaps neighbouring sixteenths.
+Play one hit on the downbeat and listen for two answers and a gap. For a blank starting rhythm, tap both
+lit bits once to clear them, or enter `and 0000 xor 0000` on **tty**.
 
 1. On **code**, press the third dot from the left in the top row. Slide to the fourth and fifth dots.
-   The repeat goes from eighths to sixteenths to thirty-seconds. The flip moves with your finger.
+   The repeat goes from eighths to sixteenths to thirty-seconds. Each bit returns to its original state as you pass it.
    Lift to keep it, then tap the same bit again to clear it.
 2. Tap the fourth bit in the lower row to trade neighbouring sixteenths. Try sliding it left while the beat plays.
    **Undo** walks back through the positions. A move across the two bytes takes one undo.
@@ -183,6 +183,21 @@ the cycles, `a` and `b` are the two operands, with `+ - * / % & | ^ ~ << >> < > 
 
 ## Programs
 
+| Slot | Listen for | Try |
+| --- | --- | --- |
+| A2 Three Corners | Three taps on the left against two on the right | Clear a lit bit to drop just one tap. |
+| A4 Triplet Well | An echo on each side of the triplet | Hold **3/2** and release on beat one. |
+| A9 Fourth Floor | A pause before beat three and a fill in bar four | Switch the bottom row from **1:4** to **1:2**. |
+| B0 Side Step | A displaced pair of sixteenths | Hold the fourth bit in the top row, then slide to the fifth. |
+| B7 Rubber Band | Cuts that move across the kick on a triplet clock | Catch a loop with **protect** and hold **2/3**. |
+| B8 Borrowed Time | A roll each bar and a longer answer every second bar | Tap **back** to put a half-speed cut in the fill. |
+| C0 Cinder | A free clock near 6 kHz with slightly loose echoes | Nudge the frequency to move both taps. |
+| C7 Sub Choir | Two voices an octave apart arriving at different times on the two sides | Lower **mix** to put the octave under the original. |
+| C9 Pendulum | Two replies that slip one thirty-second later every other bar | Flip the fourth bit in the top row to move both replies. |
+
+All thirty factory slots keep their original preset keys. Loading by key recalls the new sound.
+Opening a project restores the programs stored in that project.
+
 All thirty programs can be edited and are saved with the project, as they stand. Changing to another one keeps what you did
 to the last. On **bank**: **copy** and **paste** a program, **rnd** writes two new instructions, **bits** only new operands,
 **clr** makes a program do nothing. **Undo** and **redo** go through the changes that the panel and the console made to a
@@ -252,7 +267,7 @@ docker run --rm -v "$PWD":/work -w /work sp16-toolchain:v2-gcc13 cmake --build b
 
 `re-encode-plugin-test <plug-in> --render FOLDER` writes `Dry.wav` and one WAV per program. Each plays the same four
 bars at 128 BPM. The first pass fills the memory and the second is recorded. Try **A1** for the space between hits,
-**B8** for the alternating fill, **C7** for an octave below and a fifth above, and **A9** for staggered taps.
+**B8** for the alternating fill, **C7** for a low octave, and **A2** for staggered taps.
 
 `--shots FOLDER` saves pictures of the panel. `--levels` uses the original diagnostic signal so level checks remain
 comparable. `tools/sanitize.sh` runs the tests with the address, undefined-behaviour and thread sanitizers.

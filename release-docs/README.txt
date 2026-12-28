@@ -21,18 +21,22 @@ Installing
 
 First steps
   Put re:encode in a track's effect slot and play a loop. Turn the
-  selector to go through the thirty programs: A is echoes, B plays
-  with the beat, C is ruin and the other cores. On CODE, tap bits,
+  selector through the thirty programs. A has dub echoes and taps,
+  B cuts up the beat and C moves pitch and clock. On CODE, tap bits,
   or tap CORE to choose what the instructions work on. On CLOCK, tap
   FREE and drag on the ruler.
 
-  Try A1 Crossed Echo. Slide MIX at the top of any page, then drag
-  DUCK on SIGNAL to leave more space around the kick. On B8 Step Edit,
+  Try A1 Low Orbit. Slide MIX at the top of any page, then drag
+  DUCK on SIGNAL to leave more space around the kick. On B8 Borrowed Time,
   listen for the longer fill every other bar. Tap the words under the
   bits to change a step in SEQ or a mouth sound in VOX.
 
 Playing the rhythm
-  Try B0, then enter AND 0000 XOR 0000 on TTY. On CODE, slide from
+  Try B0 Side Step with a single hit on the downbeat. Listen for
+  two replies and a gap. C9 moves both replies a 32nd note later on
+  alternate bars. A2 plays three taps against two.
+
+  On B0, enter AND 0000 XOR 0000 on TTY. On CODE, slide from
   the third bit in the top row to the fifth. The repeat gets shorter.
   Lift to leave a flip in place. Tap it again to clear it.
   After a bar, tap PROTECT. Hold 2/3 on the CLOCK page and slide to
