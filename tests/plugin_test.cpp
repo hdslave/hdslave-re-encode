@@ -348,17 +348,18 @@ void testProgramChanges(const std::vector<PresetName>& list)
     // Program and values at one frame, in either order of the host's: PROGRAM comes first in the list.
     Plugin p;
     p.activate();
+    const double firstMix = p.value("Mix");
     p.run(640, music, {setParam(100, p.id("Program"), 12), setParam(100, p.id("Mix"), 0.5)});
     check(p.value("Program") == 12.0 && near(p.value("Mix"), 0.5), "a value beside the program is the new program's");
     p.run(64, {}, {setParam(0, p.id("Program"), 0)});
-    check(near(p.value("Mix"), 0.4), "not the old one's");
+    check(near(p.value("Mix"), firstMix), "not the old one's");
     // A host that takes no events now gets them later.
     p.out.clear();
     p.refuse = 5;
     p.run(64, {}, {setParam(0, p.id("Program"), 20)});
     for (int i = 0; i < 8; ++i)
         p.run(64, {});
-    check(near(told(p, "Freq"), 0.068) && near(told(p, "Input"), 0.24), "refused events come again");
+    check(near(told(p, "Freq"), p.value("Freq")) && near(told(p, "Input"), p.value("Input")), "refused events come again");
     // The host's own value is newer than what waits to be told.
     p.out.clear();
     p.refuse = 2;
@@ -853,7 +854,12 @@ void testHandover()
         Plugin p;
         p.playing = false;
         p.activate();
-        p.preset("six-kilohertz");
+        p.set("Sync", 0);
+        p.set("Freq", 0.068);
+        p.set("Operator 2", 0);
+        p.set("Feedback", 0);
+        p.set("Mix", 1);
+        p.set("Duck", 0);
         p.set("Input", 1.0);
         p.set("Output", 1.0);
         p.set("Limiter", 0.0);
@@ -1602,7 +1608,7 @@ void testNotes()
         check(p.value("1 High") == 0x01 && p.value("1 Low") == 0x01, "and flips it back");
         check(p.value("2 High") == 0xf0, "not the second card's");
         p.run(640, music, {on(10, 76, 1), on(30, 91, 2)});
-        check(p.value("2 High") == 0x70 && p.value("2 Low") == 0xf1, "the next sixteen are the second card's");
+        check(p.value("2 High") == 0x70 && p.value("2 Low") == 0xe9, "the next sixteen are the second card's");
         uint32_t flags = 0;
         check(told(p, "2 High", &flags) == 0x70 && (flags & CLAP_EVENT_DONT_RECORD), "the host hears of it");
     }
@@ -1808,7 +1814,8 @@ void testSleep()
     // A host that wants pauses to be asked for: the echo of a loud sound in a long memory still comes.
     Plugin e;
     e.activate();
-    e.set("Cycle", 0); // 16 s, so the echo is 8 s late
+    e.set("Cycle", 0); // 16 s, so the echo is 8 s late on both sides
+    e.set("2 Low", 0xf0);
     e.set("Feedback", 0.9);
     e.run(44100, music);
     a = e.run(44100 * 34, {});
@@ -2913,7 +2920,10 @@ void testBounce()
         // A loop that goes on by itself ends with it.
         Plugin h;
         h.activate();
-        check(h.preset("howl"), "howl");
+        h.set("Sync", 0);
+        h.set("2 High", 0x78);
+        h.set("2 Low", 0x7c);
+        h.set("Feedback", 1.05);
         h.run(44100 * 3, music);
         h.screen->on_open(h.p, kW, kH);
         check(h.run(44100 * 4, {}).peak(44100 * 3) > 0.05, "howls");
@@ -3678,12 +3688,50 @@ void testHostCalls()
     check(p.host.calls() == 0, "silent, it asks nothing of the host: " + std::to_string(p.host.calls()) + " calls");
 }
 
+// The factory grooves should answer a single hit, even with no other notes in the loop.
+void testGrooves()
+{
+    for (const int bpm : {112, 128, 144})
+    {
+        const int bar = static_cast<int>(std::lround(44100 * 240.0 / bpm));
+        const Source hit = [bar](int64_t f, float& l, float& r) {
+            const int i = static_cast<int>(f % bar);
+            l = r = i < 441 ? static_cast<float>(0.45 * std::sin(0.11 * i)) : 0.0f;
+        };
+        const auto take = [&](const char* key) {
+            Plugin p;
+            p.tempo = bpm;
+            check(p.preset(key), key);
+            p.activate();
+            return p.run(2 * bar, hit);
+        };
+        const auto accent = [&](const Audio& a, int cycle, int tick) {
+            const auto at = static_cast<size_t>(cycle * bar + bar * tick / 32);
+            return a.peak(at, at + 650);
+        };
+        const Audio cuts = take("say-it-twice");
+        check(accent(cuts, 1, 2) > 0.05 && accent(cuts, 1, 6) > 0.05 && accent(cuts, 1, 10) < 0.005,
+              "B0 repeats the displaced hit, then leaves a gap");
+        const Audio swing = take("small-print");
+        for (int tick : {2, 6})
+            check(accent(swing, 0, tick) > 0.05 && accent(swing, 1, tick) < 0.005 && accent(swing, 1, tick + 1) > 0.05,
+                  "C9 moves both replies one thirty-second later on alternate bars");
+    }
+}
+
 // The song's clock: the same place in the bar plays the same place in the memory.
 void testSong()
 {
     Plugin p;
     p.activate();
-    p.preset("say-it-twice");
+    // Test a half-bar repeat independently of the factory bank.
+    p.set("Cycle", 3);
+    p.set("Operator 1", 1);
+    p.set("1 High", 0x80);
+    p.set("Operator 2", 0);
+    p.set("Feedback", 0);
+    p.set("Mix", 1);
+    p.set("Duck", 0);
     // One bar of a click on each quarter, of another height
     const Source clicks = [](int64_t f, float& l, float& r) {
         const int64_t at = f % 22050;
@@ -3767,6 +3815,7 @@ void testBetween(int rounds)
 {
     Plugin p;
     p.activate();
+    const auto initial = opened(p, p.save());
     const double mix[2] = {0.25, 0.75}; // which none of the keys below changes
     for (int k = 0; k < 2; ++k)
     {
@@ -3805,7 +3854,7 @@ void testBetween(int rounds)
             const auto whole = [&](size_t i) { return static_cast<unsigned>(v[i]); };
             std::snprintf(code, sizeof code, "%s:%04x %s:%04x", kOps[0][whole(1)], whole(2) << 8 | whole(3), kOps[1][whole(4)], whole(5) << 8 | whole(6));
             levels += v[19] != mix[k];
-            if (s.names[k] != code && s.names[k] != (k ? "Crossed Echo" : "Quarter Echo") && names++ == 0)
+            if (s.names[k] != code && s.names[k] != initial.names[k] && names++ == 0)
                 example = "program " + std::to_string(k) + " is called " + s.names[k] + ", and is " + code;
         }
     };
@@ -3900,7 +3949,7 @@ void shots(const std::string& folder)
     }
     barKey(p, kCoreKey);
     shot("cores");
-    p.preset("jet-stream");
+    p.preset("six-kilohertz");
     p.run(44100, music);
     openPage(p, kClockTab);
     shot("clock-free");
@@ -4042,6 +4091,7 @@ int main(int argc, char** argv)
                                                                  {"midi programs", testMidiPrograms},
                                                                  {"host calls", testHostCalls},
                                                                  {"odd hosts", testOddHosts},
+                                                                 {"grooves", testGrooves},
                                                                  {"song", testSong},
                                                                  {"threads", [] { testThreads(300); }},
                                                                  {"between", [] { testBetween(3000); }}};
