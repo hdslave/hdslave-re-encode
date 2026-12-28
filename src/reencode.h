@@ -41,6 +41,12 @@ class ReEncode final : public PluginBase
     void edit(const double* shown, uint32_t index, double value, Gesture gesture);
     const char* nameOf(int program) const { return names_[program]; }
     void screenOpen(bool open);
+    void bendClock(float rate)
+    {
+        engine_.bendClock(rate);
+        wake();
+        screenChanged();
+    }
     void collect(); // the memories that came back
     // What the operators are called now.
     int core() const { return static_cast<int>(value(pCore) + 0.5); }

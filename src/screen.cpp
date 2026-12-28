@@ -26,6 +26,10 @@ constexpr uint32_t kKey = 0xff17211c, kActive = 0xff1c402e, kWave = 0xff48946e;
 constexpr uint32_t kSet = 0xff62f2a4, kHold = 0xffffb42e, kHot = 0xffff5d4f;
 
 // The rows of the page
+constexpr float kRates[] = {0.25f, 0.5f, 2.0f / 3, 0.75f, 1.0f, 4.0f / 3, 1.5f, 2.0f};
+const char* const kRateNames[] = {"1/4", "1/2", "2/3", "3/4", "1x", "4/3", "3/2", "2x"};
+int ratePad(int x) { return std::clamp((x - 6) / 96, 0, 7); }
+
 constexpr int kStripTop = 26, kMiddleTop = 64, kBarTop = 204, kTabTop = 243, kFoot = 285;
 constexpr int kRow = 70;                      // of an instruction
 constexpr int kBitsFrom = 192, kBitWide = 34; // sixteen, with a gap after every fourth
@@ -194,6 +198,7 @@ ReEncodeScreen::Look ReEncodeScreen::look()
     l.bank = static_cast<uint8_t>(bank_);
     l.file = static_cast<uint8_t>(file_);
     l.keys = keys_;
+    l.bend = static_cast<int16_t>(held_);
     Engine::View& e = plugin_.view();
     auto column = [&](uint32_t place) { return static_cast<int16_t>(6 + ((place & 0xffff) * 768u >> 16)); };
     if (tab_ != kTty)
@@ -253,7 +258,7 @@ bool ReEncodeScreen::differs(int panel, const Look& a, const Look& b) const
     {
     case kStatus: return clock || a.names != b.names || changed({pProgram, pMix});
     case kStrip:
-        return a.write != b.write || a.left != b.left || a.right != b.right || std::memcmp(a.bins, b.bins, sizeof a.bins) != 0 || changed({pProtect});
+        return a.bend != b.bend || a.write != b.write || a.left != b.left || a.right != b.right || std::memcmp(a.bins, b.bins, sizeof a.bins) != 0 || changed({pProtect});
     case kBar: return a.actions != b.actions || a.bounce != b.bounce || a.over != b.over || changed({pCore, pProtect, pReverse, pReset});
     case kTabBar: return false; // a turn to another tab paints everything
     case kLive1:
@@ -419,6 +424,16 @@ void ReEncodeScreen::drawStatus(Canvas& c, const Look& v)
 void ReEncodeScreen::drawStrip(Canvas& c, const Look& v)
 {
     constexpr int kFootOf = kStripTop + 29; // of the bars
+    if (v.bend >= 0 || tab_ == kClock)
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            const int x = 6 + i * 96;
+            key(c, at(x, kStripTop + 1, 92, 29), kRateNames[i], v.bend == i, kHold, i == 4 ? kSet : kText);
+            c.fill(at(x, kFootOf + 4, 92, 4), (v.write - 6) / 96 == i ? kSet : kLine);
+        }
+        return;
+    }
     for (int i = 0; i < kStripBins; ++i)
     {
         const int high = std::max<int>(1, v.bins[i]) * 2;
@@ -848,7 +863,7 @@ ReEncodeScreen::Target ReEncodeScreen::hit(int x, int y) const
     if (y >= kBarTop)
         return hitBar(x);
     if (y < kMiddleTop)
-        return {};
+        return {T::kBend, -1, ratePad(x), {}};
     // Where nothing is, the nearest thing counts: the gaps are narrow.
     auto near = [&](const Rect& r) { return Rect{r.x - 7, r.y - 4, r.w + 14, r.h + 8}.contains(x, y); };
     switch (tab_)
@@ -965,7 +980,18 @@ void ReEncodeScreen::act(const Target& t)
         edit(v, t.param, (old & ~mask) | ((old + (1 << t.value)) & mask));
         break;
     }
-    case Target::kBit: edit(v, t.param, choice(now) ^ t.value); break;
+    case Target::kBit:
+    {
+        bitRow_ = t.param < static_cast<int>(pOp2) ? 0 : 1;
+        const int high = bitRow_ ? pHigh2 : pHigh1;
+        bitMask_ = t.value << (t.param == high ? 8 : 0);
+        bitWord_ = ((choice(v[high]) << 8) | choice(v[high + 1])) ^ bitMask_;
+        bitCore_ = choice(v[pCore]);
+        bitOp_ = choice(v[high - 1]);
+        startProgram_ = choice(v[pProgram]);
+        edit(v, t.param, choice(now) ^ t.value);
+        break;
+    }
     case Target::kNext: edit(v, t.param, now >= kParamTable[t.param].max ? 0.0 : now + 1.0); break;
     case Target::kChoose:
         // From the song's clock to a free one at the speed it had, to go on from there.
@@ -1081,8 +1107,46 @@ void ReEncodeScreen::slide(const Target& t, int x, int phase)
     plugin_.edit(v, static_cast<uint32_t>(t.param), to, g);
 }
 
+void ReEncodeScreen::bend(int pad)
+{
+    if (pad == held_)
+        return;
+    held_ = pad;
+    plugin_.bendClock(pad < 0 ? 1.0f : kRates[pad]);
+}
+
+// A sideways stroke moves the flipped bit. Keep all the other bits as they were, including ones that were on.
+// Crossing from high to low is one program edit. Stop if another edit or another program got there first.
+void ReEncodeScreen::moveBit(int x)
+{
+    if (std::abs(x - startX_) * 780 < 23 * width_)
+        return;
+    const Target next = hit(x, (kMiddleTop + bitRow_ * kRow + 20) * height_ / 285);
+    if (next.kind != Target::kBit)
+        return;
+    const int high = bitRow_ ? iHigh2 : iHigh1;
+    const int mask = next.value << (next.param == (bitRow_ ? pHigh2 : pHigh1) ? 8 : 0);
+    if (mask == bitMask_)
+        return;
+    const ReEncode::Moment here = plugin_.now();
+    if (here.program != startProgram_ || choice(here.value[iCore]) != bitCore_ || choice(here.value[high - 1]) != bitOp_ ||
+        ((choice(here.value[high]) << 8) | choice(here.value[high + 1])) != bitWord_)
+        return endDrag();
+    const int word = bitWord_ ^ bitMask_ ^ mask;
+    ReEncode::Moment to = here;
+    to.value[high] = word >> 8;
+    to.value[high + 1] = word & 255;
+    if (plugin_.change(here, to))
+    {
+        bitWord_ = word;
+        bitMask_ = mask;
+        startX_ = x;
+    }
+}
+
 void ReEncodeScreen::endDrag()
 {
+    bend(-1);
     // Also when the page closes under the finger: no UP comes after that.
     if (dragging_)
         plugin_.endScreenGesture(static_cast<uint32_t>(target_.param));
@@ -1108,6 +1172,16 @@ bool ReEncodeScreen::touch(int32_t phase, int32_t x, int32_t y)
         target_ = hit(x, y);
         if (target_.kind == T::kNone)
             return false;
+        if (target_.kind == T::kBend || target_.kind == T::kBit)
+        {
+            down_ = true;
+            startX_ = x;
+            if (target_.kind == T::kBend)
+                bend(target_.value);
+            else
+                act(target_);
+            return true;
+        }
         if (target_.kind != T::kKnob && target_.kind != T::kSlide)
         {
             // Where the finger comes down counts, and when: PROTECT and RESET are played.
@@ -1127,6 +1201,16 @@ bool ReEncodeScreen::touch(int32_t phase, int32_t x, int32_t y)
     }
     if (! down_)
         return false;
+    if (target_.kind == T::kBend || target_.kind == T::kBit)
+    {
+        if (phase == SIXTEEN_TOUCH_UP)
+            endDrag();
+        else if (target_.kind == T::kBend)
+            bend(ratePad(x * 780 / width_));
+        else
+            moveBit(x);
+        return true;
+    }
     constexpr int kRests = 24; // a finger that only rests drifts by a few pixels, and sometimes by twenty
     if (! dragging_ && std::abs(x - startX_) > kRests)
     {

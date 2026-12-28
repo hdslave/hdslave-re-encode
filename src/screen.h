@@ -73,6 +73,7 @@ class ReEncodeScreen
         uint16_t actions;
         int16_t write, left, right; // columns of the strip
         int16_t in, out, gain;      // meters, in pixels
+        int16_t bend;               // held clock pad, -1 for none
         int16_t bounce;             // per cent, -1: none
         uint16_t lamps[2];
         float hertz;
@@ -86,6 +87,7 @@ class ReEncodeScreen
             kNone,
             kKnob,   // one parameter, by how far the finger moves
             kSlide,  // one parameter, by place
+            kBend,   // the strip bends the clock while held
             kBit,    // flips the bit `value` of the byte `param`
             kDigit, // cycle one four-bit step without touching its neighbour
             kNext,   // the next choice
@@ -126,6 +128,8 @@ class ReEncodeScreen
     Target hit(int x, int y) const;
     Target hitBar(int x) const;
     void act(const Target& t);
+    void bend(int pad);
+    void moveBit(int x);
     void startFrom(int x); // a knob that is dragged
     void slide(const Target& t, int x, int phase);
     void edit(const double* shown, int param, double value); // one step for undo
@@ -157,6 +161,8 @@ class ReEncodeScreen
     Target target_;
     bool down_ = false, dragging_ = false;
     int startX_ = 0;
+    int held_ = -1;
+    int bitRow_ = 0, bitMask_ = 0, bitWord_ = 0, bitCore_ = 0, bitOp_ = 0;
     double startValue_ = 0.0;
     int startProgram_ = 0;
 };

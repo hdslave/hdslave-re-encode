@@ -498,6 +498,9 @@ void Engine::reset()
     turn_.reset();
     dryAt_ = 0;
     duckPeak_ = duckAmount_ = duckStep_ = 0.0f;
+    bend_ = 1.0f;
+    join_ = 0;
+    lastWet_[0] = lastWet_[1] = 0.0f;
     left_ = 0;
     loudest_ = loudIn_ = 0.0f;
     hush_ = false;
@@ -655,7 +658,7 @@ double Engine::freely(float k) const
 void Engine::showClock()
 {
     double beats;
-    const double speed = (controls.sync != kSyncOff ? synced(beats) : freely(controls.freq)) * ratio_, limit = fastest();
+    const double speed = (controls.sync != kSyncOff ? synced(beats) : freely(controls.freq)) * ratio_ * bendTarget_.load(std::memory_order_relaxed), limit = fastest();
     view_.clock.store(static_cast<float>(speed > limit ? limit : speed) * 2.0f * rate2_, std::memory_order_relaxed);
 }
 
@@ -663,11 +666,28 @@ void Engine::clock()
 {
     const double limit = fastest();
     double speed, more = 0.0;
+    const float requested = bendTarget_.load(std::memory_order_relaxed);
+    if (requested != bend_)
+    {
+        if (requested == 1.0f && controls.sync != kSyncOff && playing_ && ratio_ == 1.0)
+        {
+            // Take the live transport position on this chunk, even in the middle of a bar.
+            bend_ = 1.0f;
+            join_ = kJoin;
+            keep(joinFrom_, pairOf(lastWet_));
+        }
+        else
+        {
+            bend_ += (requested - bend_) * glide_;
+            if (absOf(requested - bend_) < 1.0e-5f)
+                bend_ = requested;
+        }
+    }
     if (controls.sync != kSyncOff)
     {
         double beats;
         speed = synced(beats);
-        const bool follow = playing_ && ratio_ == 1.0;
+        const bool follow = playing_ && ratio_ == 1.0 && bend_ == 1.0f;
         if (follow)
         {
             double cycles = beat_ / beats;
@@ -676,6 +696,10 @@ void Engine::clock()
             auto whole = static_cast<int32_t>(cycles);
             whole -= static_cast<double>(whole) > cycles;
             double part = cycles - static_cast<double>(whole);
+            // The host truncates its beat at the start of each block. Drop that sub-tick error
+            // on a strip release so a different block split does not move the landing point.
+            if (join_ == kJoin)
+                part = static_cast<uint32_t>(part * (kFrames * 256.0) + 0.5) * (1.0 / (kFrames * 256.0));
             if (part >= 1.0) // a hair before a cycle ends, rounded
             {
                 part = 0.0;
@@ -706,7 +730,7 @@ void Engine::clock()
             knobFreq_ = target;
         speed = freely(knobFreq_);
     }
-    speed *= ratio_;
+    speed *= ratio_ * bend_;
     speed = speed > limit ? limit : speed;
     const double even = speed; // what to show
     speed += more;
@@ -1044,6 +1068,17 @@ REENCODE_NOINLINE void Engine::frames(const float* inL, const float* inR, float*
         }
         duckAmount_ = amount;
     }
+
+    if (join_ > 0)
+    {
+        const Pair from = pairOf(joinFrom_);
+        for (int i = 0; i < n && join_ > 0; ++i, --join_)
+        {
+            const Pair f = pairOf(wet + 2 * i);
+            keep(wet + 2 * i, plusTimes(f, minus(from, f), static_cast<float>(join_) * (1.0f / kJoin)));
+        }
+    }
+    keep(lastWet_, pairOf(wet + 2 * (n - 1)));
 
     // With the input as it was then: whole frames from the ring, and half a frame to one and a half through an all-pass
     if (at_[kMix] != 1.0f || pace_[kMix] != 0.0f)

@@ -166,6 +166,8 @@ class Engine
     void update();                // [audio] after a change of the controls
     void restart(bool empty);     // [audio] RESET: back to the start, and the memory emptied unless it is protected
     void transpose(double semitones);
+    // [main] Momentary performance control, like a held note. Never written into a program.
+    void bendClock(float rate) { bendTarget_.store(rate, std::memory_order_relaxed); }
     const char* formula(const char* text) { groupOf_ = ~0u; return formula_.compile(text); } // [audio] of the USR core
     void song(double beat, double perFrame, bool playing); // where the next frame is in the song, in quarter notes
     void showClock(); // [audio] in view(), as it will be: for controls that change while nothing plays
@@ -258,6 +260,12 @@ class Engine
     bool randomSet_ = false;
     int32_t from_[2] = {}, way_[2] = {};
     double ratio_ = 1.0;
+    std::atomic<float> bendTarget_{1.0f};
+    float bend_ = 1.0f;
+    // Ease out the discontinuity when the song takes the clock back.
+    float lastWet_[2] = {}, joinFrom_[2] = {};
+    static constexpr int kJoin = 64;
+    int join_ = 0;
     double beat_ = 0.0, perFrame_ = 2.0 / 44100.0; // 120 to the minute until the host says
     bool playing_ = false, following_ = false, reversed_ = false;
 

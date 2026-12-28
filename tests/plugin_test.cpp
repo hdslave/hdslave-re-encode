@@ -8,6 +8,7 @@
 //   re-encode-plugin-test re-encode.clap --render FOLDER  the programs on a four-bar techno loop, as WAV files
 #include "host.h"
 #include "demo.h"
+#include <array>
 
 #include "../src/font.h"
 
@@ -1905,6 +1906,81 @@ void testDuck()
     check(q.load(current) && q.save() == current, "the new bank round trips");
     q.set("Program", 0);
     check(near(q.value("Duck"), 0.73), "each program recalls its depth");
+}
+
+// A flip moves across the whole instruction, and the strip plays a clock change without editing the bank.
+void testStrip()
+{
+    Plugin bits;
+    bits.activate();
+    bits.screen->on_open(bits.p, kW, kH);
+    const auto touch = [&](int phase, int x) {
+        bits.screen->touch(bits.p, phase, x, 87);
+        bits.run(64, music);
+    };
+    bits.set("1 High", 0x28);
+    bits.set("1 Low", 0x89);
+    bits.run(128, music);
+    touch(SIXTEEN_TOUCH_DOWN, 277);
+    check(bits.value("1 High") == 8, "flip a bit that was on");
+    touch(SIXTEEN_TOUCH_MOVE, 311);
+    check(bits.value("1 High") == 0x38, "the flip moves, restoring the original bit");
+    touch(SIXTEEN_TOUCH_MOVE, 505);
+    touch(SIXTEEN_TOUCH_UP, 505);
+    check(bits.value("1 High") == 0x28 && bits.value("1 Low") == 9, "cross a byte, leave just one bit flipped");
+    barKey(bits, kUndoKey);
+    bits.run(64, music);
+    check(bits.value("1 High") == 0x38 && bits.value("1 Low") == 0x89, "undo both sides of the crossing together");
+    touch(SIXTEEN_TOUCH_DOWN, 311);
+    bits.set("Program", 18);
+    bits.run(128, music);
+    touch(SIXTEEN_TOUCH_MOVE, 505);
+    touch(SIXTEEN_TOUCH_UP, 505);
+    check(bits.value("1 Low") == 5, "a swipe cannot follow a program change");
+    bits.screen->on_close(bits.p);
+
+    Plugin writer;
+    writer.preset("say-it-twice");
+    writer.activate();
+    writer.run(92160, music);
+    writer.set("Write Protect", 1);
+    writer.run(64, music);
+    const auto saved = writer.save();
+    const auto take = [&](bool bend, bool close, const std::vector<int>& blocks) {
+        Plugin p;
+        check(p.load(saved), "load a protected rhythm");
+        p.activate();
+        p.screen->on_open(p.p, kW, kH);
+        p.run(1003, {}, {}, blocks);
+        if (bend)
+            p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 150, 40); // half
+        auto first = p.run(5491, {}, {}, blocks);
+        if (bend)
+            p.screen->touch(p.p, SIXTEEN_TOUCH_MOVE, 622, 40); // three halves
+        auto next = p.run(7101, {}, {}, blocks);
+        check(p.save() == saved, "bending is momentary and leaves the protected recording intact");
+        if (close)
+            p.screen->on_close(p.p);
+        else
+            p.screen->touch(p.p, SIXTEEN_TOUCH_UP, 622, 40);
+        auto last = p.run(10000, {}, {}, blocks);
+        if (! close)
+            p.screen->on_close(p.p);
+        check(first.finite() && next.finite() && last.finite(), "finite output through changes of clock");
+        return std::array<Audio, 3>{first, next, last};
+    };
+    const auto plain = take(false, false, {64}), played = take(true, false, {64});
+    const auto closed = take(true, true, {64}), split = take(true, false, {1, 7, 11, 48, 125});
+    for (int k = 0; k < 3; ++k)
+    {
+        check(difference(played[k], closed[k]) == 0, "closing the panel releases a held rate");
+        check(difference(played[k], split[k]) == 0, "a clock gesture is independent of block boundaries " + std::to_string(k));
+    }
+    check(difference(plain[0], played[0]) > 0.06 && difference(plain[1], played[1]) > 0.06, "the held rates move the rhythm");
+    double error = 0.0;
+    for (size_t i = 6000; i < played[2].l.size(); ++i)
+        error = std::max(error, std::fabs(static_cast<double>(played[2].l[i] - plain[2].l[i])));
+    check(error < 0.002, "release returns to the song position: " + text(error));
 }
 
 // The panel: what is redrawn, what a finger does, and that a gesture always ends.
@@ -3955,6 +4031,7 @@ int main(int argc, char** argv)
                                                                  {"sleep", testSleep},
                                                                  {"panel", testPanel},
                                                                  {"duck", testDuck},
+                                                                 {"strip", testStrip},
                                                                  {"words", testWords},
                                                                  {"cores", testCores},
                                                                  {"console", testConsole},
