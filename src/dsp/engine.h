@@ -100,6 +100,7 @@ struct Controls
     float feedback = 0.0f; // 1 = 100 %
     bool flip = false, invert = false;
     float mix = 1.0f;
+    float duck = 0.0f; // maximum reduction of the wet return
 };
 
 // The laws of the knobs, which the panel and the parameter texts share.
@@ -312,6 +313,8 @@ class Engine
     Filter filter_;
     alignas(16) float back2_[2] = {}, dc_[2] = {};
     float dcStep_ = 0.0f;
+    float duckAttack_ = 0.0f, duckRelease_ = 0.0f;
+    float duckPeak_ = 0.0f, duckAmount_ = 0.0f, duckStep_ = 0.0f;
     alignas(16) float analog_[2] = {}, held_[2] = {};
     alignas(16) float meterIn_[4] = {}, meterOut_[4] = {};
 

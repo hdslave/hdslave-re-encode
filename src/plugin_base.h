@@ -199,10 +199,10 @@ class PluginBase
     void takeOver(uint32_t index, double value);
 
     // A saved state. First valuesNow() gives the parameters of one moment, then writeMore() what belongs to them. readMore()
-    // makes a load of what writeMore() wrote and leaves everything else alone; it returns null for damaged data. [main]
+    // may migrate old parameter defaults in values before returning a load, or null for damaged data. [main]
     virtual void valuesNow(double* values) const;
     virtual bool writeMore(const clap_ostream_t* stream) { return true; }
-    virtual std::unique_ptr<Load> readMore(const uint8_t* data, size_t size, const double* values)
+    virtual std::unique_ptr<Load> readMore(const uint8_t* data, size_t size, double* values)
     {
         return size == 0 ? std::make_unique<Load>() : nullptr;
     }

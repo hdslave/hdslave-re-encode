@@ -50,7 +50,7 @@ constexpr Name kNames[] = {{"freq", pFreq},     {"sync", pSync},     {"cycle", p
                            {"flip", pFlip},     {"inv", pInvert},    {"out", pOutput},    {"mix", pMix},      {"keys", pNotes},
                            // as other pages have them
                            {"input", pInput},   {"output", pOutput}, {"amount", pFeedback}, {"feedback", pFeedback}, {"invert", pInvert},
-                           {"reverse", pReverse}, {"limiter", pLimiter}};
+                           {"reverse", pReverse}, {"limiter", pLimiter}, {"duck", pDuck}};
 struct Key
 {
     const char* name;
@@ -195,7 +195,8 @@ void Console::show()
     }
     put((choice(p[iSync]) == kSyncOff ? "freq " + text(iFreq) : "sync " + text(iSync) + " cycle " + text(iCycle)) + " rev " + text(iReverse));
     put("in " + text(iInput) + " limit " + text(iLimiter) + " filter " + text(iFilter) + " place " + text(iPlace));
-    put("fb " + text(iFeedback) + " flip " + text(iFlip) + " inv " + text(iInvert) + " out " + text(iOutput) + " mix " + text(iMix));
+    put("fb " + text(iFeedback) + " flip " + text(iFlip) + " inv " + text(iInvert));
+    put("out " + text(iOutput) + " mix " + text(iMix) + " duck " + text(iDuck));
 }
 
 void Console::manual(const char* about)
@@ -366,7 +367,7 @@ void Console::run(const char* line)
         say(kAnswer, "2 sub e0e8      the same in the second row");
         say(kAnswer, "core bit        cpu bit seq tap rng pit vox usr");
         say(kAnswer, "= t*(t>>8&a)    a formula for usr, of t n a b");
-        say(kAnswer, "mix 40          in out mix fb freq sync cycle filter ..");
+        say(kAnswer, "mix 40          in out mix duck fb freq sync filter ..");
         say(kAnswer, "man seq         man and a core or an operator");
         say(kAnswer, "go b3  name my sound  show  ls  load NAME");
         say(kAnswer, "rnd bits copy paste clr undo redo bounce wipe reset");

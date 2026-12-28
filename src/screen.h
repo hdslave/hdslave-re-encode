@@ -87,6 +87,7 @@ class ReEncodeScreen
             kKnob,   // one parameter, by how far the finger moves
             kSlide,  // one parameter, by place
             kBit,    // flips the bit `value` of the byte `param`
+            kDigit, // cycle one four-bit step without touching its neighbour
             kNext,   // the next choice
             kChoose, // sets `param` to `value`
             kPlace,  // the same, but the choice that is set goes off

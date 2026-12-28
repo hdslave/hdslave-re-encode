@@ -5,8 +5,9 @@
 //   re-encode-plugin-test re-encode.clap --only NAME      one part of it
 //   re-encode-plugin-test re-encode.clap --anything N     N rounds of random steps, for longer than the test takes
 //   re-encode-plugin-test re-encode.clap --shots FOLDER   pictures of the panel as PNG files
-//   re-encode-plugin-test re-encode.clap --render FOLDER  the programs on a drum pattern and chords, as WAV files
+//   re-encode-plugin-test re-encode.clap --render FOLDER  the programs on a four-bar techno loop, as WAV files
 #include "host.h"
+#include "demo.h"
 
 #include "../src/font.h"
 
@@ -106,9 +107,9 @@ bool near(double a, double b, double by = 1e-9) { return std::fabs(a - b) <= by;
 std::string text(double v) { return std::to_string(v); }
 
 const char* const kInPrograms[] = {"Core", "Operator 1", "1 High", "1 Low", "Operator 2", "2 High", "2 Low", "Freq", "Sync", "Cycle", "Reverse",
-                                   "Input", "Limiter", "Filter", "Filter Place", "Feedback", "Flip L/R", "Invert", "Output", "Mix"};
+                                   "Input", "Limiter", "Filter", "Filter Place", "Feedback", "Flip L/R", "Invert", "Output", "Mix", "Duck"};
 // Places in that list, and in the programs of a state
-constexpr size_t kOneHigh = 2, kTwoHigh = 5, kBack = 15, kShared = std::size(kInPrograms), kStored = kShared + 8; // 8 for the formula
+constexpr size_t kOneHigh = 2, kTwoHigh = 5, kBack = 15, kShared = std::size(kInPrograms), kStored = kShared - 1 + 8; // 8 for the formula
 std::vector<double> sound(const Plugin& p)
 {
     std::vector<double> v;
@@ -148,7 +149,7 @@ void testDescription()
 {
     Plugin p;
     const uint32_t n = p.params->count(p.p);
-    check(n == 24, "24 parameters");
+    check(n == 25 && p.id("Notes") == 24 && p.id("Duck") == 25, "Duck follows the original 24 parameters");
     std::set<clap_id> ids;
     for (uint32_t i = 0; i < n; ++i)
     {
@@ -292,7 +293,7 @@ void testProgramChanges(const std::vector<PresetName>& list)
         p.set("Program", 12);
         p.run(active ? 64 : 0, {});
         uint32_t flags = 0;
-        check(near(told(p, "Mix", &flags), 1.0) && (flags & CLAP_EVENT_DONT_RECORD), name + "the host hears of the new values, not to be recorded");
+        check(near(told(p, "Mix", &flags), factory[12][19]) && (flags & CLAP_EVENT_DONT_RECORD), name + "the host hears of the new values, not to be recorded");
         check(told(p, "Program") == -999.0, name + "and not of the one it set itself");
         check(p.host.redraws > 0 || ! active, name + "a picture is asked for");
         p.set("Mix", 0.31);
@@ -520,9 +521,12 @@ Saved opened(const Plugin& p, const std::vector<uint8_t>& state)
         s.names.emplace_back(reinterpret_cast<const char*>(&state[bank + i * kEach]));
         s.formulas.emplace_back();
         for (size_t k = 0; k < kStored; ++k)
-            (k < kShared ? s.programs : s.formulas).back().push_back(number(bank + i * kEach + 20 + 8 * k));
+            (k < kShared - 1 ? s.programs : s.formulas).back().push_back(number(bank + i * kEach + 20 + 8 * k));
     }
-    s.memory.assign(state.begin() + static_cast<long>(bank + 30 * kEach + 1), state.end());
+    const auto after = state.size() - 30 * 8;
+    for (size_t i = 0; i < 30; ++i)
+        s.programs[i].push_back(number(after + i * 8));
+    s.memory.assign(state.begin() + static_cast<long>(bank + 30 * kEach + 1), state.begin() + static_cast<long>(after));
     return s;
 }
 std::vector<std::vector<double>> factoryPrograms()
@@ -1811,6 +1815,98 @@ void testSleep()
           "a sound far back in the memory is not slept over: " + text(a.peak(44100 * 22)) + ", " + text(a.peak(44100 * 2, 44100 * 6)));
 }
 
+// The wet return follows the stronger side. A kick on the left should leave room
+// on the right without changing a recorded loop, the dry path or block alignment.
+void testDuck()
+{
+    const auto input = [](int64_t f, float& l, float& r) {
+        l = f >= 4410 && f < 6615 ? 0.6f : 0.0f;
+        r = static_cast<float>(0.025 * std::sin(2 * kPi * f / 100.0));
+    };
+    const auto play = [&](double duck, double mix, std::vector<int> blocks) {
+        Plugin p;
+        p.playing = false;
+        p.set("Sync", 0);
+        p.set("Operator 2", 0);
+        p.set("Limiter", 0);
+        p.set("Feedback", 0);
+        p.set("Mix", mix);
+        p.set("Duck", duck);
+        p.activate();
+        const Audio a = p.run(30000, input, {}, blocks);
+        p.set("Write Protect", 1);
+        p.run(64, {});
+        return std::make_pair(a, opened(p, p.save()).memory);
+    };
+    const auto plain = play(0, 1, {64}), ducked = play(0.85, 1, {64}), cut = play(0.85, 1, {1, 7, 38, 64, 3});
+    check(plain.second == ducked.second && plain.second.size() == 196608, "ducking leaves the memory alone");
+    check(difference(ducked.first, cut.first) == 0, "split blocks preserve the envelope exactly");
+    check(difference(play(0, 0, {64}).first, play(1, 0, {64}).first) == 0, "dry is unchanged");
+    const auto rms = [](const Audio& a, int start) {
+        double sum = 0;
+        for (int i = start; i < start + 500; ++i)
+            sum += a.r[i] * a.r[i];
+        return std::sqrt(sum / 500);
+    };
+    const double gain = rms(ducked.first, 5600) / rms(plain.first, 5600);
+    check(gain < 0.20 && gain > 0.13, "a left hit ducks both sides: " + text(gain));
+    check(rms(ducked.first, 27000) > 0.96 * rms(ducked.first, 3200), "the return comes back in the gap");
+
+    Plugin p;
+    p.activate();
+    p.screen->on_open(p.p, kW, kH);
+    const auto settle = [&] { p.run(256, music); };
+    openPage(p, kSignalTab);
+    const double depth = p.value("Duck");
+    p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 690, 171);
+    p.screen->touch(p.p, SIXTEEN_TOUCH_UP, 756, 171);
+    settle();
+    check(p.value("Duck") > depth + 0.1, "signal page adjusts the return");
+    barKey(p, kUndoKey);
+    settle();
+    check(p.value("Duck") == depth, "one undo restores the whole drag");
+    typeLine(p, "duck 73");
+    settle();
+    check(near(p.value("Duck"), 0.73), "duck by percentage on tty");
+    p.set("Program", 18);
+    settle();
+    openPage(p, kCodeTab);
+    p.set("1 Low", 0xf5);
+    settle();
+    tap(p, 550, 120);
+    settle();
+    check(p.value("1 Low") == 5.0, "the high digit wraps to zero without changing its neighbour");
+    barKey(p, kUndoKey);
+    settle();
+    check(p.value("1 Low") == 0xf5, "one tap is one undo");
+    const double mix = p.value("Mix");
+    p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 426, 14);
+    p.screen->touch(p.p, SIXTEEN_TOUCH_UP, 350, 14);
+    settle();
+    check(p.value("Mix") < mix - 0.1, "the mix handle works from code");
+    p.screen->on_close(p.p);
+    p.set("Write Protect", 1);
+    settle();
+
+    // Remove just the appended parameter record and extension to construct the 0.1.0 layout.
+    const auto current = p.save();
+    const auto recorded = opened(p, current).memory;
+    auto old = current;
+    old.resize(old.size() - 30 * 8);
+    old.erase(old.begin() + 3 + 24 * 12, old.begin() + 3 + 25 * 12);
+    old[1] = 24;
+    old[3 + 24 * 12] = 1;
+    Plugin q;
+    check(q.load(old), "read a protected version-one project");
+    const auto migrated = opened(q, q.save());
+    check(migrated.memory == recorded && recorded.size() == 196608, "the old recording stays in place");
+    check(q.value("Duck") == 0 && std::all_of(migrated.programs.begin(), migrated.programs.end(),
+          [](const auto& program) { return program.back() == 0.0; }), "no ducking in any old program");
+    check(q.load(current) && q.save() == current, "the new bank round trips");
+    q.set("Program", 0);
+    check(near(q.value("Duck"), 0.73), "each program recalls its depth");
+}
+
 // The panel: what is redrawn, what a finger does, and that a gesture always ends.
 void testPanel()
 {
@@ -1834,7 +1930,7 @@ void testPanel()
         case 0:
         {
             clap_param_info_t info{};
-            p.params->get_info(p.p, static_cast<uint32_t>(rng.below(24)), &info);
+            p.params->get_info(p.p, static_cast<uint32_t>(rng.below(25)), &info);
             p.set(info.name, info.min_value + (info.max_value - info.min_value) * rng.below(1001) / 1000.0);
             break;
         }
@@ -1955,7 +2051,7 @@ void testPanel()
             d.run(256, {});
             d.set("Program", 22);
             d.run(256, {});
-            const double own = d.value("Mix"), first = opened(d, d.save()).programs[0][kShared - 1];
+            const double own = d.value("Mix"), first = opened(d, d.save()).programs[0][19];
             check(! near(own, first, 0.05), "two programs with another mix");
             d.screen->touch(d.p, SIXTEEN_TOUCH_MOVE, moving ? 760 : 726, 96);
             d.screen->touch(d.p, SIXTEEN_TOUCH_UP, moving ? 760 : 727, 96);
@@ -2505,6 +2601,7 @@ void testBounce()
         p.set("Sync", 0);
         p.set("Freq", 0.5);
         p.set("Mix", 1.0);
+        p.set("Duck", 0.0); // compare the memory itself, without the live input riding its return
         p.set("Limiter", 0);
         p.set("Output", 0.0);
         if (! protect) // another core, which has to come back as well
@@ -3806,15 +3903,26 @@ int main(int argc, char** argv)
     }
     if (argc > 3 && ! std::strcmp(argv[2], "--render"))
     {
+        const Demo beat;
+        const Source input = std::cref(beat);
+        writeWav(std::string(argv[3]) + "/Dry.wav", beat.loop);
         int i = 0;
         for (const PresetName& preset : list)
         {
             Plugin p;
             p.preset(preset.key.c_str());
             p.activate();
+            p.tempo = Demo::bpm;
+            p.run(Demo::frames, input); // fill the delay and give the conditional steps a complete phrase
             char name[8];
             std::snprintf(name, sizeof name, "%c%d ", 'A' + i / 10, i % 10);
-            writeWav(std::string(argv[3]) + "/" + name + preset.name + ".wav", p.run(44100 * 8, music));
+            const Audio take = p.run(Demo::frames, input);
+            if (! take.finite() || take.peak() >= 1.0 || take.peak() < 0.01)
+            {
+                std::fprintf(stderr, "%s: bad demo level %.3f\n", preset.name.c_str(), take.peak());
+                return 1;
+            }
+            writeWav(std::string(argv[3]) + "/" + name + preset.name + ".wav", take);
             ++i;
         }
         return 0;
@@ -3846,6 +3954,7 @@ int main(int argc, char** argv)
                                                                  {"notes", testNotes},
                                                                  {"sleep", testSleep},
                                                                  {"panel", testPanel},
+                                                                 {"duck", testDuck},
                                                                  {"words", testWords},
                                                                  {"cores", testCores},
                                                                  {"console", testConsole},

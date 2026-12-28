@@ -430,6 +430,8 @@ bool Engine::init(double sampleRate)
     rate2_ = static_cast<float>(sampleRate);
     glide_ = 1.0f - static_cast<float>(std::exp(-kChunk / (0.005 * sampleRate)));
     dcStep_ = static_cast<float>(1.0 - std::exp(-2.0 * 3.14159265358979 * 6.0 / sampleRate));
+    duckAttack_ = static_cast<float>(1.0 - std::exp(-kChunk / (0.0015 * sampleRate)));
+    duckRelease_ = static_cast<float>(1.0 - std::exp(-kChunk / (0.095 * sampleRate)));
     limiter_.init(rate2_);
     setFilter_ = 9.0f; // no place of the knob: its corner is another one now
     reset();
@@ -495,6 +497,7 @@ void Engine::reset()
     delayed_[0] = delayed_[1] = 0.0f;
     turn_.reset();
     dryAt_ = 0;
+    duckPeak_ = duckAmount_ = duckStep_ = 0.0f;
     left_ = 0;
     loudest_ = loudIn_ = 0.0f;
     hush_ = false;
@@ -735,6 +738,13 @@ void Engine::chunk()
     aim(kOut, decibelGain(c.output));
     aim(kFeed, (c.invert ? -c.feedback : c.feedback) * loopScale_);
     aim(kMix, c.mix);
+    // The preceding 16 frames give one stereo peak even when the host splits a block.
+    // Ease into the knee at -9 dBFS. Interpolate reduction, including moves of the knob.
+    const float peak = std::min(1.0f, duckPeak_ * 2.8f);
+    const float target = c.duck * peak * (2.0f - peak);
+    if (target == 0.0f && duckAmount_ < 1.0e-6f)
+        duckAmount_ = 0.0f;
+    duckStep_ = (target - duckAmount_) * (target > duckAmount_ ? duckAttack_ : duckRelease_) * (1.0f / kChunk);
     // The other sound is late by the filters and by half a tick on average, up to a clock too slow to matter.
     const float ticks = static_cast<float>(speed_) * 2.0f;
     aim(kLate, kWetDelay + (ticks > 1.0f / 64.0f ? 0.5f / ticks : 32.0f));
@@ -816,6 +826,7 @@ void Engine::process(const float* inL, const float* inR, float* outL, float* out
         // Rounding to 12 bits would keep the last steps of an echo going round for ever: 0.8 of one step is one step.
         // Without an input, or with one below half a step, what comes back is rounded towards zero, and so gets there.
         hush_ = controls.feedback < 0.999f && (silence || loudIn_ * at_[kGain] < 0.5f / kFullScale);
+        duckPeak_ = loudIn_;
         loudest_ = loudIn_ = 0.0f;
     }
 }
@@ -1021,6 +1032,18 @@ REENCODE_NOINLINE void Engine::frames(const float* inL, const float* inR, float*
     else
         inside(in, wet, n, place);
     outside(wet, n);
+
+    // Leave the memory, feedback and dry level alone, including at 100% wet.
+    if (duckAmount_ != 0.0f || duckStep_ != 0.0f)
+    {
+        float amount = duckAmount_;
+        for (int i = 0; i < n; ++i)
+        {
+            keep(wet + 2 * i, times(pairOf(wet + 2 * i), both(1.0f - amount)));
+            amount += duckStep_;
+        }
+        duckAmount_ = amount;
+    }
 
     // With the input as it was then: whole frames from the ring, and half a frame to one and a half through an all-pass
     if (at_[kMix] != 1.0f || pace_[kMix] != 0.0f)

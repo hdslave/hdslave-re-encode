@@ -37,6 +37,7 @@ enum Param : uint32_t
     pOutput,
     pMix,
     pNotes,
+    pDuck,
     kParams,
     // The formula of the USR core, six letters to a number. The host does not see these.
     pText = kParams,
@@ -71,7 +72,8 @@ enum InProgram
     iOutput,
     iMix,
     iText,
-    kProgramValues = iText + kTextWords
+    iDuck = iText + kTextWords, // v2 appends all thirty depths after the recording
+    kProgramValues
 };
 extern const uint32_t kInProgram[kProgramValues];
 constexpr int kPrograms = 30;

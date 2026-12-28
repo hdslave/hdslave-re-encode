@@ -15,6 +15,7 @@ struct Program
     int core;
     double value[iText - iOp1]; // in the order of kInProgram, after the core
     const char* formula;
+    double duck = 0.0;
 };
 extern const Program kFactory[kPrograms];
 extern const Program kBlank; // sound goes through the memory and nothing more

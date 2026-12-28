@@ -21,7 +21,8 @@ namespace
 // Light letters on a dark ground, and one colour for what is set. Amber is what holds on to something, red what is too loud
 // or recording.
 constexpr uint32_t kGround = 0xff0b0e0d, kLine = 0xff27302c, kEdge = 0xff57645e;
-constexpr uint32_t kText = 0xffdfe6e0, kSoft = 0xff9fada5, kFaint = 0xff5c6a63;
+constexpr uint32_t kText = 0xffdfe6e0, kSoft = 0xff9fada5, kFaint = 0xff7e9187;
+constexpr uint32_t kKey = 0xff17211c, kActive = 0xff1c402e, kWave = 0xff48946e;
 constexpr uint32_t kSet = 0xff62f2a4, kHold = 0xffffb42e, kHot = 0xffff5d4f;
 
 // The rows of the page
@@ -63,11 +64,10 @@ void frame(Canvas& c, const Rect& r, uint32_t ink)
     c.fill({r.x, r.y, 2, r.h}, ink);
     c.fill({r.x + r.w - 2, r.y, 2, r.h}, ink);
 }
-// A word that is a key: a block when it is on, and only the word when it is off.
+// Filled touch targets stay distinct from labels in the reduced rack view.
 void key(Canvas& c, const Rect& r, const char* s, bool on, uint32_t block, uint32_t ink = kText)
 {
-    if (on)
-        c.fill(r, block);
+    c.fill(r, on ? block : kKey);
     middle(c, r, s, 2, on ? kGround : ink);
 }
 
@@ -87,6 +87,8 @@ enum Stage
     sFlip,
     sAmount,
     sFilterBack,
+    sCutoff,
+    sDuck,
     kStages
 };
 constexpr int kStageWide = 98, kStageHigh = 48, kStageStep = 112;
@@ -249,7 +251,7 @@ bool ReEncodeScreen::differs(int panel, const Look& a, const Look& b) const
     const bool code = changed({pCore, pOp1, pHigh1, pLow1, pOp2, pHigh2, pLow2, pReverse, pText, pText + 1, pText + 2, pText + 3, pText + 4, pText + 5, pText + 6, pText + 7});
     switch (panel)
     {
-    case kStatus: return clock || a.names != b.names || changed({pProgram});
+    case kStatus: return clock || a.names != b.names || changed({pProgram, pMix});
     case kStrip:
         return a.write != b.write || a.left != b.left || a.right != b.right || std::memcmp(a.bins, b.bins, sizeof a.bins) != 0 || changed({pProtect});
     case kBar: return a.actions != b.actions || a.bounce != b.bounce || a.over != b.over || changed({pCore, pProtect, pReverse, pReset});
@@ -267,7 +269,7 @@ bool ReEncodeScreen::differs(int panel, const Look& a, const Look& b) const
         {
         case kCode: return over_ == kCoreList ? changed({pCore}) : code || clock;
         case kClock: return changed({pFreq, pSync, pCycle, pNotes});
-        case kSignal: return changed({pCore, pLimiter, pFilter, pPlace, pFeedback, pFlip, pInvert, pMix});
+        case kSignal: return changed({pCore, pLimiter, pFilter, pPlace, pFeedback, pFlip, pInvert, pMix, pDuck, pInput, pOutput});
         case kBank: return a.bank != b.bank || a.file != b.file || a.names != b.names || changed({pProgram});
         default: return false;
         }
@@ -373,6 +375,7 @@ void ReEncodeScreen::draw(Canvas& c, int panel, const Look& v)
         return drawLines(c);
     // Meters in blocks
     const Rect r = area(panel);
+    c.fill(r, kKey); // gaps between meter bars also need their background on a partial repaint
     const int full = panel == kLive1 ? v.in : panel == kLive2 ? v.out : v.gain;
     const uint32_t ink = panel == kLive3 ? kHold : (panel == kLive1 ? v.clipIn : v.clipOut) ? kHot : kSet;
     for (int x = 0; x < kMeter; x += 6)
@@ -390,8 +393,11 @@ void ReEncodeScreen::drawStatus(Canvas& c, const Look& v)
     const int program = choice(v.v[pProgram]);
     char s[64], name[kNameSize];
     lowered(name, sizeof name, plugin_.nameOf(program));
-    std::snprintf(s, sizeof s, "%c%d %s", 'a' + program / 10, program % 10, name);
-    c.text(r.x, r.y, s, 2, kText);
+    std::snprintf(s, sizeof s, "%c%d", 'A' + program / 10, program % 10);
+    key(c, at(6, 0, 46, 26), s, true, kSet);
+    c.text(at(64, 0, 1, 1).x, r.y, name, 2, kText);
+    std::snprintf(s, sizeof s, "mix %.0f%%", 100 * v.v[pMix]);
+    key(c, at(350, 0, 136, 26), s, false, kSet, kSet);
     const double hz = static_cast<double>(v.hertz);
     if (hz <= 1.0) // a free one that stands, or the song has not told its tempo
         std::snprintf(s, sizeof s, choice(v.v[pSync]) == kSyncOff ? "0hz" : "no clock yet");
@@ -416,10 +422,14 @@ void ReEncodeScreen::drawStrip(Canvas& c, const Look& v)
     for (int i = 0; i < kStripBins; ++i)
     {
         const int high = std::max<int>(1, v.bins[i]) * 2;
-        c.fill(at(6 + i * 6, kFootOf - high, 4, high), v.bins[i] ? kEdge : kLine);
+        const int x = 6 + i * 6;
+        c.fill(at(x, kFootOf - high, 4, high), ! v.bins[i] ? kLine : x <= v.write ? kWave : kEdge);
     }
-    for (int i = 0; i <= 8; ++i)
-        c.fill(at(6 + i * 96 - (i == 8 ? 2 : 0), kFootOf + 3, 2, i % 4 == 0 ? 6 : 4), kEdge);
+    for (int i = 0; i < 8; ++i)
+    {
+        const bool here = (v.write - 6) / 96 == i;
+        c.fill(at(6 + i * 96, kFootOf + 4, 92, 4), here ? (v.v[pProtect] > 0.5 ? kHold : kSet) : kLine);
+    }
     const uint32_t ink = v.v[pProtect] > 0.5 ? kHold : kSet;
     c.fill(at(v.write - 1, kStripTop, 4, 30), ink);
     // The left side is read where the upper mark is, the right side at the lower one.
@@ -439,18 +449,21 @@ void ReEncodeScreen::drawInstruction(Canvas& c, int slot, const Look& v)
     const int word = choice(program[slot ? iHigh2 : iHigh1]) << 8 | choice(program[slot ? iLow2 : iLow1]);
     const int top = kMiddleTop + slot * kRow;
     char s[96];
-    const Rect name = at(8, top + 10, 70, 24);
     lowered(s, sizeof s, opName(core, slot, op));
-    c.text(name.x, name.y, s, 3, op ? kText : kFaint);
+    const Rect opKey = at(4, top + 4, 74, 36);
+    c.fill(opKey, op ? kActive : kKey);
+    middle(c, opKey, s, 3, op ? kSet : kFaint);
     std::snprintf(s, sizeof s, "%04x", static_cast<unsigned>(word));
-    c.text(at(86, top, 1, 1).x, name.y, s, 3, op ? kText : kFaint);
+    c.text(at(86, top, 1, 1).x, at(0, top + 10, 1, 1).y, s, 3, op ? kText : kFaint);
     for (int i = 0; i < 16; ++i)
     {
         const bool set = word >> (15 - i) & 1;
         const Rect cell = at(bitAt(i) + 1, top + 4, kBitWide - 2, 36);
+        c.fill(cell, set ? (op ? kSet : kFaint) : kKey);
         if (set)
-            c.fill(cell, op ? kSet : kFaint);
-        middle(c, {cell.x + 1, cell.y, cell.w, cell.h}, set ? "1" : "0", 3, set ? kGround : kFaint);
+            middle(c, cell, "1", 3, kGround);
+        else
+            c.fill({cell.x + cell.w / 2 - 3, cell.y + cell.h / 2 - 3, 6, 6}, op ? kSoft : kEdge);
     }
     // Cores that go by digits have a word for each. For the others it is one sentence.
     const int below = at(0, top + 49, 1, 1).y;
@@ -463,7 +476,9 @@ void ReEncodeScreen::drawInstruction(Canvas& c, int slot, const Look& v)
         for (int d = 0; d < 4; ++d)
         {
             const Rect four = at(bitAt(d * 4), top + 49, 4 * kBitWide, 16);
-            middle(c, four, digitName(core, word >> (12 - 4 * d) & 15), 2, kSoft);
+            const int digit = word >> (12 - 4 * d) & 15;
+            c.fill({four.x, four.y - 2, four.w, four.h + 4}, digit ? kActive : kKey);
+            middle(c, four, digitName(core, digit), 2, digit ? kSet : kSoft);
         }
         return;
     }
@@ -497,10 +512,7 @@ void ReEncodeScreen::drawCores(Canvas& c, const Look& v)
         const Rect r = coreOf(i);
         const bool on = i == choice(v.v[pCore]);
         const Rect a = at(r.x, r.y, r.w, r.h);
-        if (on)
-            c.fill(a, kSet);
-        else
-            c.fill(at(r.x, r.y, r.w, 2), kLine);
+        c.fill(a, on ? kSet : kKey);
         char s[8];
         lowered(s, sizeof s, coreName(i));
         c.text(a.x + 6, a.y + 12, s, 3, on ? kGround : kText);
@@ -563,16 +575,16 @@ void ReEncodeScreen::drawSignal(Canvas& c, const Look& v)
         const Rect r = stage(s), a = at(r.x, r.y, r.w, r.h);
         if (on)
         {
-            c.fill(a, kGround);
+            c.fill(a, kKey);
             frame(c, a, edge);
         }
         middle(c, at(r.x, r.y + 6, r.w, 16), name, 2, on ? kText : kFaint);
     };
-    const auto part = [&](int s, double p, uint32_t lit) {
-        const Rect r = meterOf(s);
-        const int n = static_cast<int>(p * (kMeter / 6) + 0.5);
-        for (int i = 0; i < kMeter / 6; ++i)
-            c.fill(at(r.x + i * 6, r.y, 4, r.h), i < n ? lit : kLine);
+    const auto amount = [&](int s, const char* label, double value, uint32_t ink) {
+        char percent[12];
+        std::snprintf(percent, sizeof percent, "%.0f%%", value * 100.0);
+        box(s, label, true);
+        middle(c, at(stage(s).x, stage(s).y + 27, kStageWide, 16), percent, 2, ink);
     };
     const int place = choice(v.v[pPlace]);
     const double filter = v.v[pFilter];
@@ -607,12 +619,26 @@ void ReEncodeScreen::drawSignal(Canvas& c, const Look& v)
     middle(c, at(stage(sCore).x, stage(sCore).y + 27, kStageWide, 16), s, 2, kSet);
     shape(sFilterOut, place == kPlaceOut);
     box(sOutput, "output", true);
-    box(sMix, "mix", true);
-    part(sMix, v.v[pMix], kSet);
+    amount(sMix, "mix", v.v[pMix], kSet);
     shape(sFilterBack, place == kPlaceFeedback);
-    box(sAmount, "amount", loops);
-    if (loops)
-        part(sAmount, v.v[pFeedback] / kParamTable[pFeedback].max, v.v[pFeedback] > 0.9 ? kHold : kSet);
+    amount(sAmount, "feed", v.v[pFeedback], v.v[pFeedback] > 0.9 ? kHold : kSet);
+    amount(sDuck, "duck", v.v[pDuck], kSet);
+    const bool off = std::fabs(filter) < static_cast<double>(kFilterDead);
+    box(sCutoff, off ? "tone" : filter < 0 ? "LP" : "HP", true);
+    const double hz = filterHertz(filter);
+    if (off)
+        std::snprintf(s, sizeof s, "off");
+    else if (hz < 1000)
+        std::snprintf(s, sizeof s, "%.0fHz", hz);
+    else
+        std::snprintf(s, sizeof s, "%.1fk", hz / 1000);
+    middle(c, at(stage(sCutoff).x, stage(sCutoff).y + 27, kStageWide, 16), s, 2, place == kPlaceOff ? kFaint : kSet);
+    for (const int which : {sInput, sOutput})
+    {
+        const double gain = levelDecibels(v.v[which == sInput ? pInput : pOutput]);
+        std::snprintf(s, sizeof s, "%+.1f", gain);
+        middle(c, at(stage(which).x, stage(which).y + 50, kStageWide, 16), s, 2, kSoft);
+    }
     const auto sign = [&](int which, const char* name, const char* does, bool on) {
         box(which, name, on);
         if (on)
@@ -628,7 +654,7 @@ void ReEncodeScreen::drawBank(Canvas& c, const Look& v)
     for (int i = 0; i < 3; ++i)
     {
         const Rect r = bankKey(i), a = at(r.x, r.y, r.w, r.h);
-        const char s[2] = {static_cast<char>('a' + i), 0};
+        const char s[2] = {static_cast<char>('A' + i), 0};
         if (i == bank_)
             c.fill({a.x, a.y, 4, a.h}, kSet);
         middle(c, a, s, 3, i == bank_ ? kText : kFaint);
@@ -638,13 +664,10 @@ void ReEncodeScreen::drawBank(Canvas& c, const Look& v)
         const Rect r = cellOf(i), a = at(r.x, r.y, r.w, r.h);
         const int program = bank_ * 10 + i;
         const bool on = program == now;
-        if (on)
-            c.fill(a, kSet);
-        else
-            c.fill(at(r.x, r.y, r.w, 2), kLine);
+        c.fill({a.x, a.y, a.w, a.h - 2}, on ? kSet : kKey);
         char s[kNameSize], id[4];
-        std::snprintf(id, sizeof id, "%c%d", 'a' + bank_, i);
-        c.text(a.x + 6, a.y + 6, id, 2, on ? kGround : kFaint);
+        std::snprintf(id, sizeof id, "%c%d", 'A' + bank_, i);
+        c.text(a.x + 6, a.y + 6, id, 2, on ? kGround : kSet);
         // The name on two lines, parted at a space
         lowered(s, sizeof s, plugin_.nameOf(program));
         constexpr int kLetters = 9;
@@ -778,9 +801,7 @@ void ReEncodeScreen::drawTabs(Canvas& c, const Look&)
     for (int i = 0; i < kTabs; ++i)
     {
         const Rect r = at(i * 156, kTabTop, 156, kFoot - kTabTop);
-        if (i == tab_)
-            c.fill({r.x, r.y, r.w, 4}, kSet);
-        middle(c, {r.x, r.y + 2, r.w, r.h - 2}, kTabNames[i], 2, i == tab_ ? kSet : kSoft);
+        key(c, {r.x + 2, r.y + 2, r.w - 4, r.h - 2}, kTabNames[i], i == tab_, kSet, kText);
     }
 }
 
@@ -814,6 +835,8 @@ ReEncodeScreen::Target ReEncodeScreen::hit(int x, int y) const
     y = std::clamp(y * 285 / height_, 0, 284);
     if (y >= kTabTop)
         return {T::kTab, -1, x / 156, {}};
+    if (y < kStripTop && x >= 350 && x < 486)
+        return {T::kKnob, pMix, 0, at(0, 0, 130, 1)};
     if (y < kStripTop)
         return x < 520 ? T{T::kTab, -1, kBank, {}} : T{T::kTab, -1, kClock, {}};
     if (tab_ == kTty)
@@ -838,6 +861,13 @@ ReEncodeScreen::Target ReEncodeScreen::hit(int x, int y) const
         const bool below = y >= kMiddleTop + slot * kRow + 47;
         if (below && slot == 0 && choice(plugin_.value(pCore)) == kUsr)
             return {T::kFormula, -1, 0, {}};
+        const int core = choice(plugin_.value(pCore));
+        if (below && x >= kBitsFrom && digitName(core, 0) && plugin_.value(slot ? pOp2 : pOp1) > 0.5 &&
+            (core != kVox || plugin_.value(pOp1) > 0.5))
+        {
+            const int digit = std::min(3, (x - kBitsFrom + 6) / (4 * kBitWide + 12));
+            return {T::kDigit, static_cast<int>((slot ? pHigh2 : pHigh1) + digit / 2), digit % 2 ? 0 : 4, {}};
+        }
         if (x < 78)
             return {T::kNext, static_cast<int>(slot ? pOp2 : pOp1), 0, {}};
         if (x < kBitsFrom - 8) // the digits, two at a time
@@ -888,6 +918,8 @@ ReEncodeScreen::Target ReEncodeScreen::hit(int x, int y) const
                                       {sMix, {T::kKnob, pMix, 0, {}}},
                                       {sFilterBack, {T::kPlace, pPlace, kPlaceFeedback, {}}},
                                       {sAmount, {T::kKnob, pFeedback, 0, {}}},
+                                      {sCutoff, {T::kKnob, pFilter, 0, {}}},
+                                      {sDuck, {T::kKnob, pDuck, 0, {}}},
                                       {sFlip, {T::kNext, pFlip, 0, {}}},
                                       {sInvert, {T::kNext, pInvert, 0, {}}}};
         for (const Part& p : kParts)
@@ -927,6 +959,12 @@ void ReEncodeScreen::act(const Target& t)
     const double now = t.param >= 0 ? v[t.param] : 0.0;
     switch (t.kind)
     {
+    case Target::kDigit:
+    {
+        const int old = choice(now), mask = 15 << t.value;
+        edit(v, t.param, (old & ~mask) | ((old + (1 << t.value)) & mask));
+        break;
+    }
     case Target::kBit: edit(v, t.param, choice(now) ^ t.value); break;
     case Target::kNext: edit(v, t.param, now >= kParamTable[t.param].max ? 0.0 : now + 1.0); break;
     case Target::kChoose:
@@ -1092,9 +1130,10 @@ bool ReEncodeScreen::touch(int32_t phase, int32_t x, int32_t y)
     constexpr int kRests = 24; // a finger that only rests drifts by a few pixels, and sometimes by twenty
     if (! dragging_ && std::abs(x - startX_) > kRests)
     {
+        // Even a finger that has not crossed the drag threshold belongs to the old program.
         dragging_ = true;
-        startFrom(startX_ + (x > startX_ ? kRests : -kRests)); // a quick one may come as a single move
-        slide(target_, x, SIXTEEN_TOUCH_DOWN);
+        startX_ += x > startX_ ? kRests : -kRests; // a quick one may come as a single move
+        slide(target_, x, SIXTEEN_TOUCH_DOWN); // slide checks the program before it begins the gesture
     }
     if (dragging_)
         slide(target_, x, phase);

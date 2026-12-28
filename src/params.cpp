@@ -229,20 +229,21 @@ const ParamInfo kParamTable[kValues] = {
     CHOICES(pReset, "Reset", 2, 0),
     {idOf(pInput), "Input", -1, 1, 0, kSmooth, levelToText, levelFromText},
     CHOICES(pLimiter, "Limiter", 2, 1),
-    {idOf(pFilter), "Filter", -1, 1, -0.2, kSmooth, filterToText, filterFromText},
+    {idOf(pFilter), "Filter", -1, 1, -0.34, kSmooth, filterToText, filterFromText},
     CHOICES(pPlace, "Filter Place", kPlaces, kPlaceFeedback),
-    {idOf(pFeedback), "Feedback", 0, 1.1, 0.45, kSmooth, partToText, partFromText},
+    {idOf(pFeedback), "Feedback", 0, 1.1, 0.49, kSmooth, partToText, partFromText},
     CHOICES(pFlip, "Flip L/R", 2, 0),
     CHOICES(pInvert, "Invert", 2, 0),
     {idOf(pOutput), "Output", -1, 1, 0, kSmooth, levelToText, levelFromText},
     {idOf(pMix), "Mix", 0, 1, 0.4, kSmooth, partToText, partFromText},
     CHOICES(pNotes, "Notes", kNoteModes, kNotesOff),
+    {idOf(pDuck), "Duck", 0, 1, 0.52, kSmooth, partToText, partFromText},
     TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT,
 };
 
 const uint32_t kInProgram[kProgramValues] = {pCore, pOp1,    pHigh1,    pLow1, pOp2,    pHigh2,  pLow2, pFreq,     pSync,     pCycle,
                                              pReverse, pInput, pLimiter, pFilter, pPlace, pFeedback, pFlip, pInvert, pOutput, pMix,
-                                             pText, pText + 1, pText + 2, pText + 3, pText + 4, pText + 5, pText + 6, pText + 7};
+                                             pText, pText + 1, pText + 2, pText + 3, pText + 4, pText + 5, pText + 6, pText + 7, pDuck};
 
 void textToValues(const char* text, double* eight)
 {
@@ -281,7 +282,7 @@ const RemotePage kPageTable[kPages] = {
     {"CODE", {idOf(pOp1), idOf(pHigh1), idOf(pLow1), idOf(pOp2), idOf(pHigh2), idOf(pLow2), idOf(pCore), idOf(pProtect)}},
     {"CLOCK", {idOf(pFreq), idOf(pSync), idOf(pCycle), idOf(pReverse), idOf(pProtect), idOf(pReset), idOf(pNotes), idOf(pProgram)}},
     {"SIGNAL", {idOf(pInput), idOf(pFilter), idOf(pPlace), idOf(pFeedback), idOf(pOutput), idOf(pMix), idOf(pLimiter), idOf(pFlip)}},
-    {"BANK", {idOf(pProgram), idOf(pCore), idOf(pOp1), idOf(pOp2), idOf(pNotes), idOf(pMix), idOf(pInvert), idOf(pReset)}},
+    {"BANK", {idOf(pProgram), idOf(pCore), idOf(pOp1), idOf(pOp2), idOf(pNotes), idOf(pMix), idOf(pInvert), idOf(pDuck)}},
 };
 
 } // namespace reencode

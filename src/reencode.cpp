@@ -121,6 +121,7 @@ void ReEncode::apply(uint32_t index, double value)
     case pInvert: c.invert = choice != 0; break;
     case pOutput: c.output = v; break;
     case pMix: c.mix = v; break;
+    case pDuck: c.duck = v; break;
     case pNotes: tune(); return;
     default: return;
     }
@@ -1152,8 +1153,27 @@ void ReEncode::tune()
 
 namespace
 {
-constexpr size_t kProgramBytes = kNameSize + kProgramValues * 8, kBankBytes = kPrograms * kProgramBytes, kMemoryBytes = size_t(kFrames) * 3;
-constexpr uint8_t kMoreVersion = 1;
+// Keep the original formula and protected recording at their original positions within the bank.
+constexpr size_t kProgramBytes = kNameSize + iDuck * 8, kBankBytes = kPrograms * kProgramBytes, kMemoryBytes = size_t(kFrames) * 3;
+constexpr uint8_t kMoreVersion = 2;
+constexpr size_t kDuckBytes = kPrograms * 8;
+void putNumber(std::vector<uint8_t>& bytes, double v)
+{
+    uint64_t bits;
+    std::memcpy(&bits, &v, sizeof bits);
+    for (int b = 0; b < 8; ++b)
+        bytes.push_back(static_cast<uint8_t>(bits >> (8 * b)));
+}
+double readProgramValue(const uint8_t*& p, int k)
+{
+    uint64_t bits = 0;
+    for (int b = 0; b < 8; ++b)
+        bits |= static_cast<uint64_t>(*p++) << (8 * b);
+    double v;
+    std::memcpy(&v, &bits, sizeof v);
+    const ParamInfo& info = kParamTable[kInProgram[k]];
+    return std::isfinite(v) ? std::min(std::max(v, info.min), info.max) : info.def;
+}
 } // namespace
 
 void ReEncode::packMemory(const Memory& m)
@@ -1207,14 +1227,8 @@ bool ReEncode::writeMore(const clap_ostream_t* stream)
         char name[kNameSize] = {};
         copyName(name, names_[i]);
         bytes.insert(bytes.end(), name, name + kNameSize);
-        for (int k = 0; k < kProgramValues; ++k)
-        {
-            const double v = saving_.program[i][k];
-            uint64_t bits;
-            std::memcpy(&bits, &v, sizeof bits);
-            for (int b = 0; b < 8; ++b)
-                bytes.push_back(static_cast<uint8_t>(bits >> (8 * b)));
-        }
+        for (int k = 0; k < iDuck; ++k)
+            putNumber(bytes, saving_.program[i][k]);
     }
     const bool memory = saving_.value[pProtect] > 0.5 && saving_.memory;
     if (memory && saving_.emptied)
@@ -1225,10 +1239,15 @@ bool ReEncode::writeMore(const clap_ostream_t* stream)
     else if (memory)
         packMemory(*saving_.memory);
     bytes.push_back(memory ? 1 : 0);
-    return writeAll(stream, bytes.data(), bytes.size()) && (! memory || writeAll(stream, packed_.data(), packed_.size()));
+    if (! writeAll(stream, bytes.data(), bytes.size()) || (memory && ! writeAll(stream, packed_.data(), packed_.size())))
+        return false;
+    bytes.clear();
+    for (const auto& program : saving_.program)
+        putNumber(bytes, program[iDuck]);
+    return writeAll(stream, bytes.data(), bytes.size());
 }
 
-std::unique_ptr<PluginBase::Load> ReEncode::readMore(const uint8_t* data, size_t size, const double* values)
+std::unique_ptr<PluginBase::Load> ReEncode::readMore(const uint8_t* data, size_t size, double* values)
 {
     auto bank = std::make_unique<Bank>();
     std::memset(bank->name, 0, sizeof bank->name);
@@ -1242,8 +1261,9 @@ std::unique_ptr<PluginBase::Load> ReEncode::readMore(const uint8_t* data, size_t
     }
     else
     {
-        if (size < 2 + kBankBytes || data[0] != kMoreVersion || data[1 + kBankBytes] > 1 ||
-            size != 2 + kBankBytes + (data[1 + kBankBytes] ? kMemoryBytes : 0))
+        const bool legacy = data[0] == 1;
+        if (size < 2 + kBankBytes || (! legacy && data[0] != kMoreVersion) || data[1 + kBankBytes] > 1 ||
+            size != 2 + kBankBytes + (data[1 + kBankBytes] ? kMemoryBytes : 0) + (legacy ? 0 : kDuckBytes))
             return nullptr;
         const uint8_t* p = data + 1;
         for (int i = 0; i < kPrograms; ++i)
@@ -1251,16 +1271,8 @@ std::unique_ptr<PluginBase::Load> ReEncode::readMore(const uint8_t* data, size_t
             for (int c = 0; c < kNameSize - 1; ++c)
                 bank->name[i][c] = p[c] >= 0x20 && p[c] < 0x7f ? static_cast<char>(p[c]) : '\0';
             p += kNameSize;
-            for (int k = 0; k < kProgramValues; ++k)
-            {
-                uint64_t bits = 0;
-                for (int b = 0; b < 8; ++b)
-                    bits |= static_cast<uint64_t>(*p++) << (8 * b);
-                double v;
-                std::memcpy(&v, &bits, sizeof v);
-                const ParamInfo& info = kParamTable[kInProgram[k]];
-                bank->program[i][k] = std::isfinite(v) ? std::min(std::max(v, info.min), info.max) : info.def;
-            }
+            for (int k = 0; k < iDuck; ++k)
+                bank->program[i][k] = readProgramValue(p, k);
         }
         if (*p++ != 0)
         {
@@ -1275,10 +1287,14 @@ std::unique_ptr<PluginBase::Load> ReEncode::readMore(const uint8_t* data, size_t
                 bank->memory->frames[i] = ((l - 0x800u) & 0xffffu) | (r - 0x800u) << 16;
             }
         }
+        if (legacy)
+            values[pDuck] = 0.0;
+        for (auto& program : bank->program)
+            program[iDuck] = legacy ? 0.0 : readProgramValue(p, iDuck);
     }
     // The values that are no parameters
     const double* const now = bank->program[choiceOf(std::min(std::max(values[pProgram], 0.0), kPrograms - 1.0))];
-    std::copy(now + iText, now + kProgramValues, bank->value + pText);
+    std::copy_n(now + iText, kTextWords, bank->value + pText);
     // Protected without a memory is an empty one, not whatever was there before.
     if (! bank->memory && values[pProtect] > 0.5)
         bank->memory = new (std::nothrow) Memory();

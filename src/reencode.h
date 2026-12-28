@@ -104,7 +104,7 @@ class ReEncode final : public PluginBase
     bool valueOf(uint32_t index, const char* text, double* value) const override;
     void valuesNow(double* values) const override;
     bool writeMore(const clap_ostream_t* stream) override;
-    std::unique_ptr<Load> readMore(const uint8_t* data, size_t size, const double* values) override;
+    std::unique_ptr<Load> readMore(const uint8_t* data, size_t size, double* values) override;
 
   private:
     struct Bank final : Load
