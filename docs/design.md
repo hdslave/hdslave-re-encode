@@ -13,12 +13,18 @@ input > INPUT level > (+) > [filter IN] > limiter > soft clip > 12 bits > memory
                        |                                                                             |
                        +---- FEEDBACK amount < INVERT < FLIP L/R < [filter FB] <---------------------+
                                                                                                      |
-output < MIX with the delayed input < soft clip < OUTPUT level <-------------------------------------+
+output < MIX with the delayed input < DUCK < soft clip < OUTPUT level <------------------------------+
 ```
 
-The user guide's chart draws it this way. The text of the firmware SDK differs in two places: it puts the soft clipper
+The path up to DUCK follows the user guide's chart. The text of the firmware SDK differs in two places: it puts the soft clipper
 before the limiter, and the output level before the feedback tap. re:encode follows the chart. With the output level outside
 the loop, it can be turned without changing how long an echo lasts.
+
+DUCK is an addition to the original design. The peak of the two input channels over the preceding 16 frames controls
+both sides of the return. For a peak of `p`, let `x = min(1, 2.8 p)`. The target gain reduction is `duck × x × (2 − x)`,
+which reaches the chosen depth near −9 dBFS. A 1.5 ms attack and 95 ms release smooth the reduction, with gain
+interpolated per frame. The detector follows the input before the input trim, so a feedback tail cannot hold itself down.
+DUCK sits outside the memory and feedback paths. At zero depth and once any reduction has cleared, the gain stage is skipped.
 
 ## What the documents state
 
@@ -174,8 +180,10 @@ back only what its own step changed.
 
 After the values of the parameters: a version byte, thirty programs of a 20-byte name and 28 numbers, and a flag. The numbers
 are the 20 controls of a program and the eight that hold its formula. While WRITE
-PROTECT is on, the 65,536 frames follow, three bytes each. Data that is cut short or out of range is refused, and nothing
-changes.
+PROTECT is on, the 65,536 frames follow, three bytes each. Version 2 appends thirty 8-byte Duck values in program order
+after the optional recording. The offsets of the formulas and recording stay fixed within the bank. Version 1 (0.1.0)
+loads with Duck at zero for the active sound and every stored program. The old reader rejects version 2.
+A truncated bank or unexpected size is refused before the programs are changed.
 
 Each memory has a number and an edition, which is odd while the audio thread may write to it. The packed copy that a save
 needs is kept with both, so that saving again costs nothing while the memory is protected, and an old recording is never saved
@@ -194,6 +202,8 @@ touches, and not in the plug-in's own folder.
 A page of text with one accent colour, drawn with Departure Mono at whole multiples of its size. Every page says what is set
 as it would be typed on the console, and the console takes every control by the name the page uses. Bits, buttons and tabs act
 when the finger comes down. Numbers slide sideways, after 24 px, because a resting finger drifts.
+MIX in the header is available on every page. On SEQ and VOX, each caption advances one four-bit digit, keeping the
+other half of its byte. The eight sections below the meter mark the eighths of the cycle.
 
 ## Different on purpose
 

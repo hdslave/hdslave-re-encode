@@ -26,6 +26,11 @@ First steps
   or tap CORE to choose what the instructions work on. On CLOCK, tap
   FREE and drag on the ruler.
 
+  Try A1 Crossed Echo. Slide MIX at the top of any page, then drag
+  DUCK on SIGNAL to leave more space around the kick. On B8 Step Edit,
+  listen for the longer fill every other bar. Tap the words under the
+  bits to change a step in SEQ or a mouth sound in VOX.
+
 The cores
   cpu  the address that is read: the classic one
   bit  the 12 bits of each sample
@@ -59,7 +64,8 @@ The console
     and 2000            eighths twice
     core tap            another core
     = t*(t>>9&a)        a formula
-    mix 40              any control
+    mix 40              blend in the effect
+    duck 60             lower it on each hit
     show                the whole program
 
 Other controls
@@ -72,6 +78,8 @@ Other controls
   BOUNCE    Records one cycle of the result into the memory, to cut it
             up again. UNDO goes back.
   INPUT, OUTPUT  Each drives a soft clipper.
+  DUCK      Pulls the effect down as a hit arrives. The dry sound and
+            feedback stay the same. Also on BANK with SHIFT + encoder 2.
   FILTER    Low-pass to the left, high-pass to the right.
   FEEDBACK  Up to 110 %. Watch your ears. Turned down, or with RESET,
             every loop ends.
@@ -88,7 +96,8 @@ Bank files
 
 Good to know
   All thirty programs are saved with the project, and the memory too
-  while it is protected.
+  while it is protected. Projects from 0.1.0 open with DUCK at zero.
+  Save a copy if you still use 0.1.0. It cannot open the new format.
 
 Status
   Tested on a desktop computer and on an emulated SP-16 processor. Not

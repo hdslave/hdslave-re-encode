@@ -15,7 +15,8 @@ It has the controls of a well-known 12-bit effect plug-in and follows that plug-
 · [Release notes](https://github.com/hdslave/hdslave-re-encode/releases/tag/v0.1.0)
 · [SHA-256](https://github.com/hdslave/hdslave-re-encode/releases/download/v0.1.0/SHA256SUMS.txt)
 
-**Status:** version 0.1.0 passes its tests on a Mac and on an emulated SP-16 processor. It has not run on an SP-16 yet.
+The download is version 0.1.0. The new panel, Duck and revised programs shown here are in development.
+Hardware testing is still pending. Keep a copy of your project before saving it with the development build.
 
 ![The code page](docs/panel/code.png)
 
@@ -23,10 +24,14 @@ It has the controls of a well-known 12-bit effect plug-in and follows that plug-
 
 1. Put re:encode in a track's effect slot and play a loop. The first program is a quarter-note echo.
 2. Turn the selector to go through the thirty programs. Bank A is echoes, B plays with the beat, C is ruin and the other cores.
-3. On **code**, tap a bit. Tap an instruction's name for the next operator, and slide sideways on its digits to turn them.
-4. Tap **core cpu** and choose another core. The same two instructions then do something else.
-5. On **clock**, tap **free** and drag on the ruler. Slow clocks sound dark and gritty and make every delay longer.
-6. Tap **protect** to stop writing. What is in the memory repeats, and the instructions now cut up a loop. It goes on after
+3. Try **A1 Crossed Echo**. Drag **mix** in the header to blend in the echoes. On **signal**, raise **duck** to
+   hear the kick more clearly between repeats.
+4. Try **B8 Step Edit** for two bars. Listen for a short roll in each bar and a longer fill every other bar.
+   Tap a step caption such as **half** to advance it to the next action.
+5. On **code**, tap a bit. Tap an instruction's name for the next operator, and slide sideways on its digits to turn them.
+6. Tap **core cpu** and choose another core. The same two instructions then do something else.
+7. On **clock**, tap **free** and drag on the ruler. Slow clocks sound dark and gritty and make every delay longer.
+8. Tap **protect** to stop writing. What is in the memory repeats, and the instructions now cut up a loop. It goes on after
    STOP too. Tap **protect** again to let it end.
 
 The selector's push is **RESET**: the memory starts again from its first place, empty unless it is protected. While a song plays
@@ -36,7 +41,8 @@ with sync on, the song says where in the memory it is. RESET empties it then and
 
 - **The memory** along the top: bars show how loud each part is. The green mark is where it writes, the white ones are where
   the left (from above) and the right side (from below) read. The write mark turns amber while the memory is protected.
-- **Above it** are the program, the clock's rate and how long the memory lasts.
+- **Above it** are the program, mix, clock rate and memory duration. Drag **mix** sideways on any page.
+  The eight sections under the memory show progress through the cycle.
 - **The bar** below the page: core, protect, reverse, reset, bounce, undo. On **bank** it edits programs instead.
 
 | Page | Encoders | With SHIFT |
@@ -44,15 +50,15 @@ with sync on, the song says where in the memory it is. RESET empties it then and
 | code | operator 1, its high and low byte, operator 2, its high and low byte | core, protect |
 | clock | freq, sync, cycle, reverse, protect, reset | notes, program |
 | signal | input, filter, filter place, feedback, output, mix | limiter, flip |
-| bank | program, core, operator 1, operator 2, notes, mix | invert, reset |
+| bank | program, core, operator 1, operator 2, notes, mix | invert, duck |
 
 **tty** keeps the encoders of the page before it.
 
 ![The clock page](docs/panel/clock.png)
 ![The signal page](docs/panel/signal.png)
 
-On **signal**, slide sideways on **input**, **amount**, **output** or **mix**. Tap **limit**, **flip** and **invert** to
-switch them, and one of the three **filter** places to put the filter there or take it out.
+On **signal**, slide sideways on **input**, **feed**, the filter cutoff, **output**, **mix** or **duck**.
+Tap **limit**, **flip** and **invert** to switch them. Tap a **filter** position to move the filter there or take it out.
 
 ## The cores
 
@@ -104,7 +110,9 @@ to 7 rolls, and 8 to f play step 1 to 8 instead.
 
 In **vox** a digit is a mouth: 1 ah, 2 ae, 3 uh, 4 aw, 5 eh, 6 er, 7 ih, 8 ee, 9 oo, a uu, b l, c m, d n, e s, f sh. 0 is closed.
 
-The line under each instruction says what it does now, in notes, times or semitones.
+A bright **1** sets a bit and a dot clears it. In **seq** and **vox**, tap the caption below a group of four bits
+to cycle through the actions or sounds for that step. On other cores the line explains the instruction in notes,
+times or semitones.
 
 ![The seq core](docs/panel/code-seq.png)
 
@@ -117,7 +125,7 @@ The line under each instruction says what it does now, in notes, times or semito
 | `and 2000` or `osc 4080 sub e0e8` | sets the instructions |
 | `core tap` | takes another core |
 | `= t*(t>>8&a)` | writes a formula, and takes the usr core |
-| `mix 40`, `fb 60`, `freq 6000`, `sync dotted`, `cycle 1/2`, `filter`, `keys bits` | sets a control, or shows it without a value. Four hex digits after `mix` are for the operator of vox |
+| `mix 40`, `duck 60`, `fb 60`, `freq 6000`, `sync dotted`, `cycle 1/2`, `filter`, `keys bits` | sets a control, or shows it without a value. Four hex digits after `mix` are for the operator of vox |
 | `go b3` or `b3` | takes a program |
 | `name glass bottom` | names the program |
 | `ls`, `ls 2`, `load 2` | lists the bank files, shows the second page of them, loads the second file |
@@ -150,6 +158,8 @@ the cycles, `a` and `b` are the two operands, with `+ - * / % & | ^ ~ << >> < > 
 - **Feedback** goes to 110 %. Below 100 % a sound dies away. Two things can go on by themselves much earlier: bit, which makes
   loud out of quiet, and instructions that play a small part again and again. Turning feedback down, or RESET, ends them.
   **Flip** swaps the sides on each round, **invert** turns the phase over.
+- **Duck** turns the effect down when a hit comes in and brings it back up as the hit fades. Both sides move together.
+  The dry level, recording and feedback stay the same. At 0 % the effect plays at its usual level.
 - **Mix** goes from dry to wet. The dry sound takes the same small delay as the wet one, so the two add up without a comb.
 
 ## Programs
@@ -187,11 +197,15 @@ input. The host must support `org.sixteen.audio-input/1` for that.
 
 ## Saved with the project
 
-The thirty programs take about 7 KB. While protect is on, the memory is saved too, which adds 197 KB.
+The thirty programs take about 8 KB. While protect is on, the memory is saved too, which adds 197 KB.
+
+Projects saved with 0.1.0 keep their programs and open with **duck** at zero. Load a factory preset or start a new
+instance to hear the revised settings. Save to a new project if you need to go back. Version 0.1.0 cannot read
+the new bank format.
 
 ## Install
 
-Take [`re-encode-0.1.0-SP-16.zip`](https://github.com/hdslave/hdslave-re-encode/releases/download/v0.1.0/re-encode-0.1.0-SP-16.zip), unzip it on your computer, and drag `re-encode.clap` and the `re-encode` folder into the `Plugins` folder
+For the released version, take [`re-encode-0.1.0-SP-16.zip`](https://github.com/hdslave/hdslave-re-encode/releases/download/v0.1.0/re-encode-0.1.0-SP-16.zip), unzip it on your computer, and drag `re-encode.clap` and the `re-encode` folder into the `Plugins` folder
 at the root of the stick.
 
 ## Build and test
@@ -217,9 +231,12 @@ The release ZIP, `build-unit/re-encode-<version>-SP-16.zip`:
 docker run --rm -v "$PWD":/work -w /work sp16-toolchain:v2-gcc13 cmake --build build-unit --target sp16-zip
 ```
 
-`re-encode-plugin-test <plug-in> --render FOLDER` writes a WAV of every program, `--shots FOLDER` pictures of the panel, and
-`--levels` a table of how loud each program is. `tools/sanitize.sh` runs the tests with the address, undefined-behaviour and
-thread sanitizers.
+`re-encode-plugin-test <plug-in> --render FOLDER` writes `Dry.wav` and one WAV per program. Each plays the same four
+bars at 128 BPM. The first pass fills the memory and the second is recorded. Try **A1** for the space between hits,
+**B8** for the alternating fill, **C7** for an octave below and a fifth above, and **A9** for staggered taps.
+
+`--shots FOLDER` saves pictures of the panel. `--levels` uses the original diagnostic signal so level checks remain
+comparable. `tools/sanitize.sh` runs the tests with the address, undefined-behaviour and thread sanitizers.
 
 ## Cost
 
