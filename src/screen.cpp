@@ -1125,7 +1125,7 @@ void ReEncodeScreen::moveBit(int x)
     if (next.kind != Target::kBit)
         return;
     const int high = bitRow_ ? iHigh2 : iHigh1;
-    const int mask = next.value << (next.param == (bitRow_ ? pHigh2 : pHigh1) ? 8 : 0);
+    const int mask = next.value << (next.param == static_cast<int>(bitRow_ ? pHigh2 : pHigh1) ? 8 : 0);
     if (mask == bitMask_)
         return;
     const ReEncode::Moment here = plugin_.now();

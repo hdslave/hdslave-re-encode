@@ -46,7 +46,7 @@ const Program kFactory[kPrograms] = {
     {"tap-room",         "Empty Platform",   kTap, {kSixteen,   0x20, 0x40, kSixteen,   0x08, 0x10, 0.50,  kDot, c1,       0, 0.12, 1, -0.35, kFb,  0.40, 1, 0, 0.22,  0.41}, "", 0.55},
     {"sixteenth-rain",   "Fourth Floor",     kSeq, {kAll,       0x0a, 0x01, kFourth,    0x0c, 0x56, 0.50,  kStd, c1,       0, 0.12, 1, -0.26, kFb,  0.13, 0, 0, -0.045,0.69}, "", 0.24},
     // B: bit cuts and step edits
-    {"say-it-twice",     "Sidewinder",       kCpu, {kAnd,       0x20, 0x00, kXor,       0x10, 0x00, 0.50,  kStd, c1,       0, 0.10, 1, -0.31, kFb,  0.30, 1, 0, -0.09, 0.67}, "", 0.26},
+    {"say-it-twice",     "Side Step",        kCpu, {kAnd,       0x20, 0x00, kXor,       0x10, 0x00, 0.50,  kStd, c1,       0, 0.10, 1, -0.31, kFb,  0.30, 1, 0, -0.09, 0.67}, "", 0.26},
     {"eighth-stutter",   "Off Centre",       kCpu, {kAnd,       0x10, 0x00, kMsk,       0x49, 0xd0, 0.50,  kStd, c1,       0, 0.09, 1, -0.29, kFb,  0.24, 1, 0, 0.205, 0.56}, "", 0.38},
     {"drum-roll",        "Broken Ladder",    kCpu, {kAnd,       0x28, 0x00, kMsk,       0x15, 0x00, 0.50,  kStd, c1,       0, 0.07, 1, -0.32, kFb,  0.08, 0, 0, -0.08, 0.65}, "", 0.35},
     {"traded-quarters",  "Knot Theory",      kCpu, {kAnd,       0x40, 0x00, kXor,       0x30, 0x00, 0.50,  kStd, c1,       0, 0.08, 1, -0.33, kFb,  0.28, 1, 0, 0.19,  0.62}, "", 0.33},
