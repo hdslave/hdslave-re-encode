@@ -37,6 +37,25 @@ Hardware testing is still pending. Keep a copy of your project before saving it 
 The selector's push is **RESET**: the memory starts again from its first place, empty unless it is protected. While a song plays
 with sync on, the song says where in the memory it is. RESET empties it then and does not move it.
 
+## Play the bits and the clock
+
+Start on **B0 Say It Twice** in a fresh instance. On **tty**, enter `and 0000 xor 0000`, then `mix 81`, `fb 39`
+and `flip on` as separate commands. This gives you one bar to play. For a darker tail, try `place feedback`
+and `filter lp 3750`. Keep Duck at zero.
+
+1. On **code**, press the third dot from the left in the top row. Slide to the fourth and fifth dots.
+   The repeat goes from eighths to sixteenths to thirty-seconds. The flip moves with your finger.
+   Lift to keep it, then tap the same bit again to clear it.
+2. Tap the fourth bit in the lower row to trade neighbouring sixteenths. Try sliding it left while the beat plays.
+   **Undo** walks back through the positions. A move across the two bytes takes one undo.
+3. After a full bar, tap **protect**. Open **clock** and hold **2/3** at the top. Slide to **3/2** and let go
+   on the next kick. The memory changes speed while held. When sync and the song are running, the clock returns
+   to the current position in the song. In free mode it glides back to the original speed.
+4. Turn **protect** off and try the same move. Now the clock changes how the sound goes into the memory too.
+
+The same eight pads are under the memory display on **code**, **signal** and **bank**. Press the display to reveal
+them. Changing speed this way leaves the program settings alone. A held pad is temporary and does not send host automation.
+
 ## The panel
 
 - **The memory** along the top: bars show how loud each part is. The green mark is where it writes, the white ones are where

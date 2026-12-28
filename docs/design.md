@@ -113,6 +113,18 @@ SUB takes ticks away from the address in cpu and usr. With REVERSE the writer ru
 a whole cycle late, and the line under the instruction says so. In the other cores SUB is a delay in both directions. The
 place of the clock itself holds the oldest sound then, so what is read without any delay is a whole cycle old.
 
+## Playing the clock
+
+The memory strip selects a temporary speed ratio between 1/4 and 2. The audio thread reads one atomic target
+every 16 frames, combining it with note transposition and the current free or synced rate. Changes glide with
+the clock. A synced song takes the phase back on release, when no pitch transposition is active. Rounding the
+landing to 1/256 of a memory tick limits the effect of the host truncating its beat at block boundaries. For
+64 frames the wet output blends from its last sample to the new position. The feedback path still uses the
+actual memory read. Closing the panel releases the strip.
+
+A swipe over an instruction moves the flipped bit and restores the bit it left. Both bytes of a word are
+updated together if necessary. The move stops if another edit changed that word, operator, core or program.
+
 ## The analog parts
 
 The two soft clippers run at twice the sample rate, and each value they give is the mean of the curve over the way since the

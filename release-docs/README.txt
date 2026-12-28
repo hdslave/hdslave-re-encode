@@ -31,6 +31,14 @@ First steps
   listen for the longer fill every other bar. Tap the words under the
   bits to change a step in SEQ or a mouth sound in VOX.
 
+Playing the rhythm
+  Try B0, then enter AND 0000 XOR 0000 on TTY. On CODE, slide from
+  the third bit in the top row to the fifth. The repeat gets shorter.
+  Lift to leave a flip in place. Tap it again to clear it.
+  After a bar, tap PROTECT. Hold 2/3 on the CLOCK page and slide to
+  3/2. Release to rejoin a running song in sync. The same pads are
+  under the memory strip on CODE, SIGNAL and BANK.
+
 The cores
   cpu  the address that is read: the classic one
   bit  the 12 bits of each sample
