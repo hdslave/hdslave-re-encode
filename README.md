@@ -13,12 +13,12 @@ vowels, and formulas that you write yourself.
 It learned from a well-known 12-bit effect plug-in and follows that plug-in's public documentation
 ([credits](THIRD_PARTY.md)). The code, the panel, the cuts and the thirty programs are new.
 
-[**Download re:encode 0.1.0 for the SP-16**](https://github.com/hdslave/hdslave-re-encode/releases/download/v0.1.0/re-encode-0.1.0-SP-16.zip)
-· [Release notes](https://github.com/hdslave/hdslave-re-encode/releases/tag/v0.1.0)
-· [SHA-256](https://github.com/hdslave/hdslave-re-encode/releases/download/v0.1.0/SHA256SUMS.txt)
+[**Download re:encode 0.2.0 for the SP-16**](https://github.com/hdslave/hdslave-re-encode/releases/download/v0.2.0/re-encode-0.2.0-SP-16.zip)
+· [Release notes](https://github.com/hdslave/hdslave-re-encode/releases/tag/v0.2.0)
+· [SHA-256](https://github.com/hdslave/hdslave-re-encode/releases/download/v0.2.0/SHA256SUMS.txt)
 
-The download is version 0.1.0. This page describes 0.2.0, which is in development and has not run on an SP-16 yet. Keep a copy of
-your project before you save it with a development build.
+Version 0.2.0 is tested on a computer and on an emulated SP-16 processor. It has not run on an SP-16 yet. Coming from 0.1.0, keep a
+copy of your project before you save it: 0.1.0 cannot open what 0.2.0 has saved.
 
 ![The play page](docs/panel/play.png)
 
@@ -302,8 +302,9 @@ has saved, so keep a copy if you may need to go back.
 
 ## Install
 
-For the released version, take [`re-encode-0.1.0-SP-16.zip`](https://github.com/hdslave/hdslave-re-encode/releases/download/v0.1.0/re-encode-0.1.0-SP-16.zip), unzip it on your computer, and drag `re-encode.clap` and the `re-encode` folder into the `Plugins` folder
-at the root of the stick.
+Take [`re-encode-0.2.0-SP-16.zip`](https://github.com/hdslave/hdslave-re-encode/releases/download/v0.2.0/re-encode-0.2.0-SP-16.zip),
+unzip it on your computer, and drag `re-encode.clap` and the `re-encode` folder into the `Plugins` folder at the root of the stick.
+Replace the older copies if the computer asks.
 
 ## Build and test
 
