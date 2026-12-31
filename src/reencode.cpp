@@ -122,6 +122,15 @@ void ReEncode::apply(uint32_t index, double value)
     case pOutput: c.output = v; break;
     case pMix: c.mix = v; break;
     case pDuck: c.duck = v; break;
+    case pFall: c.fall = absOf(v) < 0.005f ? 0.0f : v; break;
+    case pSplice: c.splice = v; break;
+    case pSmooth: c.smooth = v; break;
+    case pBass: c.bass = v < 0.005f ? 0.0f : v; break;
+    case pEcho: c.echo = choice; break;
+    case pMemory: c.clear = choice != 0; break;
+    case pBits: c.bits = choice; break;
+    case pRate: c.rate = v; break;
+    case pMutate: c.mutate = v < 0.005f ? 0.0f : v; break;
     case pNotes: tune(); return;
     default: return;
     }
@@ -228,16 +237,20 @@ void ReEncode::cancelBounce()
 void ReEncode::finishBounce()
 {
     const Turn turn(*this);
-    static constexpr uint32_t kBecomes[4] = {pCore, pOp1, pOp2, pProtect};
     bounced_[0].store(current_, std::memory_order_relaxed);
-    for (int i = 0; i < 4; ++i)
-        bounced_[i + 1].store(choiceOf(heard(kBecomes[i])), std::memory_order_relaxed);
+    for (int i = 0; i < kBecome; ++i)
+        bounced_[i + 1].store(heard(kInProgram[kBecomes[i]]), std::memory_order_relaxed);
+    bounced_[kBecome + 1].store(heard(pProtect), std::memory_order_relaxed);
     Memory* const fresh = engine_.bouncedInto();
+    const bool clear = engine_.clear(); // that memory belongs to CUT, which then has nothing to cut
     const uint32_t ticket = fresh->ticket;
     Memory* const old = engine_.exchange(fresh);
-    setFromSound(pCore, kCpu);
+    setFromSound(pCore, clear ? kCut : kCpu);
     setFromSound(pOp1, kNop1);
     setFromSound(pOp2, kNop2);
+    if (clear)
+        for (const uint32_t p : {pHigh2, pLow2, pMutate}) // what trades places needs no cut to be silent or to change
+            setFromSound(p, 0);
     setFromSound(pProtect, 1);
     changed_ = true;
     engine_.giveBack(old, ticket, true);
@@ -348,18 +361,18 @@ ReEncode::Moment ReEncode::now() const
     return m;
 }
 
-uint32_t ReEncode::diffMask(const Moment& a, const Moment& b)
+uint64_t ReEncode::diffMask(const Moment& a, const Moment& b)
 {
-    uint32_t mask = 0;
+    uint64_t mask = 0;
     for (int k = 0; k < kProgramValues; ++k)
         if (a.value[k] != b.value[k])
-            mask |= uint32_t(1) << k;
+            mask |= uint64_t(1) << k;
     if (std::strcmp(a.name, b.name) != 0)
         mask |= Step::kNameBit;
     return mask;
 }
 
-void ReEncode::put(const Moment& here, const Moment& m, uint32_t mask)
+void ReEncode::put(const Moment& here, const Moment& m, uint64_t mask)
 {
     {
         const Together all(*this);
@@ -380,7 +393,7 @@ bool ReEncode::change(const Moment& here, const Moment& to)
     if (! roomFor(kProgramValues)) // all of it, or nothing
         return false;
     collect(); // the step of a bounce that has just ended comes first
-    const uint32_t mask = diffMask(here, to);
+    const uint64_t mask = diffMask(here, to);
     remember(here).mask = mask;
     put(here, to, mask);
     return true;
@@ -409,7 +422,7 @@ void ReEncode::edit(const double* shown, uint32_t index, double value, Gesture g
         for (int j = 0; j < kProgramValues; ++j)
             before.value[j] = shown[kInProgram[j]];
         copyName(before.name, names_[program]);
-        remember(before).mask = uint32_t(1) << k;
+        remember(before).mask = uint64_t(1) << k;
     }
     editFromScreen(index, value, gesture, program);
     if (index == pCore || index == pProgram)
@@ -594,6 +607,7 @@ constexpr Start kStart[kCores] = {
     {1, 0xf400, 1, 0xb400},        // an octave down
     {1, 0x1839, 1, 0xa514},        // ah ee uh oo, uu eh ah aw
     {4, 0x0503, 0, 0x002a},        // the sound of a formula
+    {1, 0x2220, 0, 0x0000},        // two eighths twice
 };
 constexpr char kStartFormula[] = "t*(t>>9&a|t>>11&b)";
 } // namespace
@@ -696,6 +710,34 @@ void ReEncode::press(Action a)
         next(2);
         Moment m = here;
         const int core = choiceOf(m.value[iCore]);
+        const auto pick = [&](std::initializer_list<int> list) { return static_cast<double>(list.begin()[static_cast<int>(next(static_cast<uint32_t>(list.size())))]); };
+        if (core == kCut) // out of what sits well in a bar, and what comes more often than once is likelier
+        {
+            double* const v = m.value;
+            do
+            {
+                v[iHigh1] = pick({0x11, 0x11, 0x01, 0x01, 0x22, 0x33, 0x0f, 0x03, 0x12, 0x2a, 0x55, 0x48, 0x7f, 0xff});
+                v[iLow1] = pick({0x00, 0x20, 0x20, 0x10, 0x10, 0x18, 0x08, 0x0c, 0x30, 0x40, 0x60, 0x11, 0x11, 0x12, 0x09, 0x0a, 0x0b, 0x21});
+                v[iHigh2] = pick({0x00, 0x00, 0x00, 0x20, 0x20, 0x10, 0x40, 0x60});
+                v[iLow2] = pick({0x00, 0x00, 0x00, 0x00, 0x08, 0x02, 0x44});
+                v[iLow2] = choiceOf(v[iLow2]) & ~choiceOf(v[iHigh1]);
+                if (a == kRandom)
+                {
+                    v[iOp1] = pick({1, 1, 1, 1, 2, 3, 4});
+                    const int move = static_cast<int>(pick({kForwards, kForwards, kForwards, kForwards, kBackwards, kBackwards, kHalf, kDouble, kStop, kSlow, kFast, kScratch}));
+                    v[iOp2] = move < kSlow ? move : kForwards;
+                    v[iHigh2] += move < kSlow ? 0 : move - kSlow + 1;
+                    v[iMutate] = pick({0, 0, 25, 40, 60}) / 100.0;
+                }
+                else
+                    v[iHigh2] += choiceOf(here.value[iHigh2]) & 3;
+            } while (v[iLow1] == 0.0 && v[iHigh2] == 0.0 && v[iOp2] == kForwards);
+            if (v[iOp1] == 0.0)
+                v[iOp1] = 1;
+            codeName(m.value, m.name, sizeof m.name);
+            change(here, m);
+            return;
+        }
         if (a == kRandom)
             do
             {
@@ -756,12 +798,12 @@ void ReEncode::collect()
             read(s);
             Moment before;
             copyProgram(s, names_, bounced_[0].load(std::memory_order_relaxed), before);
-            before.value[iCore] = bounced_[1].load(std::memory_order_relaxed);
-            before.value[iOp1] = bounced_[2].load(std::memory_order_relaxed);
-            before.value[iOp2] = bounced_[3].load(std::memory_order_relaxed);
+            for (int i = 0; i < kBecome; ++i)
+                before.value[kBecomes[i]] = bounced_[i + 1].load(std::memory_order_relaxed);
             Step& step = remember(before, true);
-            step.mask = (uint32_t(1) << iCore) | (uint32_t(1) << iOp1) | (uint32_t(1) << iOp2);
-            step.protect = bounced_[4].load(std::memory_order_relaxed);
+            for (const int k : kBecomes)
+                step.mask |= uint64_t(1) << k;
+            step.protect = bounced_[kBecome + 1].load(std::memory_order_relaxed);
             step.ticket = back->ticket;
             step.memory = std::move(back);
             markDirty();
@@ -1146,7 +1188,12 @@ void ReEncode::tune()
 //
 // After the parameters: 1 (a byte), then for each of the thirty programs its name (20 bytes) and its 28 values (IEEE
 // doubles), then 1 when a protected memory follows, 0 without one. The memory is 65,536 times three bytes, the 12 bits of
-// the left side in the lower half. All little-endian.
+// the left side in the lower half. Then what later versions have added, for each of the thirty programs: the ducking, and
+// from 3 on a cut's fall, its splices, the smoothing, the bass that is kept, the echo time, which memory CUT has, the bits
+// and the rate that stay, and MUTATE. All little-endian.
+//
+// From 3 on, 2 in place of that 1 stands for the clear memory: how many frames the loop has and its place in the cycle
+// (2^32 to a turn), four bytes each, then the frames, 16 bits for each side.
 //
 // A host saves this again within seconds of any change, on the thread that draws its screen, so the memory stays packed
 // for as long as it is protected.
@@ -1155,8 +1202,11 @@ namespace
 {
 // Keep the original formula and protected recording at their original positions within the bank.
 constexpr size_t kProgramBytes = kNameSize + iDuck * 8, kBankBytes = kPrograms * kProgramBytes, kMemoryBytes = size_t(kFrames) * 3;
-constexpr uint8_t kMoreVersion = 2;
-constexpr size_t kDuckBytes = kPrograms * 8;
+constexpr size_t kLoopHead = 8;
+constexpr uint32_t kShortest = 1024; // frames of a loop. The fastest clock comes to more at any sample rate
+constexpr uint8_t kMoreVersion = 3;
+// How many values of a program are after the recording
+constexpr int laterIn(int version) { return version == 1 ? 0 : version == 2 ? 1 : kProgramValues - iDuck; }
 void putNumber(std::vector<uint8_t>& bytes, double v)
 {
     uint64_t bits;
@@ -1179,22 +1229,39 @@ double readProgramValue(const uint8_t*& p, int k)
 void ReEncode::packMemory(const Memory& m)
 {
     std::vector<uint32_t> frames(kFrames);
+    uint32_t phase = 0;
+    bool clear = false;
     // The audio thread stops writing at most two blocks after PROTECT was switched on.
     for (int tries = 0; tries < 10; ++tries)
     {
         if (tries > 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         const uint32_t at = m.edition.load(std::memory_order_acquire);
-        if (at % 2 == 0 && packed_.size() == kMemoryBytes && packedOf_ == m.number && packedAt_ == at)
+        if (at % 2 == 0 && ! packed_.empty() && packedOf_ == m.number && packedAt_ == at)
             return;
-        const bool still = m.read(frames.data());
+        clear = m.tapeLeads.load(std::memory_order_relaxed);
+        frames.resize(kFrames);
+        const bool still = clear ? m.readLoop(frames, phase) : m.read(frames.data());
         packedOf_ = m.number;
         packedAt_ = at; // which never comes again once somebody has written, so a copy that was disturbed serves only once
         if (still || ! active_)
             break;
     }
-    packed_.resize(kMemoryBytes);
+    const auto four = [](uint8_t* p, uint32_t v) {
+        for (int b = 0; b < 4; ++b)
+            *p++ = static_cast<uint8_t>(v >> (8 * b));
+        return p;
+    };
+    packed_.resize(1 + (clear ? kLoopHead + frames.size() * 4 : kMemoryBytes));
     uint8_t* p = packed_.data();
+    *p++ = clear ? 2 : 1;
+    if (clear)
+    {
+        p = four(four(p, static_cast<uint32_t>(frames.size())), phase);
+        for (const uint32_t f : frames)
+            p = four(p, f);
+        return;
+    }
     for (const uint32_t f : frames)
     {
         const uint32_t both = (f & 0xfff) | (f >> 16 & 0xfff) << 12;
@@ -1233,17 +1300,20 @@ bool ReEncode::writeMore(const clap_ostream_t* stream)
     const bool memory = saving_.value[pProtect] > 0.5 && saving_.memory;
     if (memory && saving_.emptied)
     {
-        packed_.assign(kMemoryBytes, 0);
+        packed_.assign(1 + kMemoryBytes, 0);
+        packed_[0] = 1;
         packedOf_ = 0;
     }
     else if (memory)
         packMemory(*saving_.memory);
-    bytes.push_back(memory ? 1 : 0);
+    else
+        bytes.push_back(0);
     if (! writeAll(stream, bytes.data(), bytes.size()) || (memory && ! writeAll(stream, packed_.data(), packed_.size())))
         return false;
     bytes.clear();
     for (const auto& program : saving_.program)
-        putNumber(bytes, program[iDuck]);
+        for (int k = iDuck; k < kProgramValues; ++k)
+            putNumber(bytes, program[k]);
     return writeAll(stream, bytes.data(), bytes.size());
 }
 
@@ -1261,11 +1331,24 @@ std::unique_ptr<PluginBase::Load> ReEncode::readMore(const uint8_t* data, size_t
     }
     else
     {
-        const bool legacy = data[0] == 1;
-        if (size < 2 + kBankBytes || (! legacy && data[0] != kMoreVersion) || data[1 + kBankBytes] > 1 ||
-            size != 2 + kBankBytes + (data[1 + kBankBytes] ? kMemoryBytes : 0) + (legacy ? 0 : kDuckBytes))
+        const int version = data[0], later = iDuck + laterIn(version);
+        if (size < 2 + kBankBytes || version < 1 || version > kMoreVersion)
             return nullptr;
-        const uint8_t* p = data + 1;
+        const uint8_t* p = data + 1 + kBankBytes;
+        const auto four = [](const uint8_t* q) { return static_cast<uint32_t>(q[0]) | static_cast<uint32_t>(q[1]) << 8 | static_cast<uint32_t>(q[2]) << 16 | static_cast<uint32_t>(q[3]) << 24; };
+        const int kind = *p;
+        size_t held = kind == 1 ? kMemoryBytes : 0;
+        if (kind > (version > 2 ? 2 : 1))
+            return nullptr;
+        if (kind == 2)
+        {
+            if (size < 2 + kBankBytes + kLoopHead || four(p + 1) > static_cast<uint32_t>(kTape) || (four(p + 1) != 0 && four(p + 1) < kShortest))
+                return nullptr;
+            held = kLoopHead + size_t(four(p + 1)) * 4;
+        }
+        if (size != 2 + kBankBytes + held + static_cast<size_t>(kPrograms * (later - iDuck)) * 8)
+            return nullptr;
+        p = data + 1;
         for (int i = 0; i < kPrograms; ++i)
         {
             for (int c = 0; c < kNameSize - 1; ++c)
@@ -1274,12 +1357,28 @@ std::unique_ptr<PluginBase::Load> ReEncode::readMore(const uint8_t* data, size_t
             for (int k = 0; k < iDuck; ++k)
                 bank->program[i][k] = readProgramValue(p, k);
         }
-        if (*p++ != 0)
+        if (kind != 0)
         {
-            bank->packed.assign(p, p + kMemoryBytes);
+            bank->packed.assign(p, p + 1 + held);
             bank->memory = new (std::nothrow) Memory();
             if (! bank->memory)
                 return nullptr;
+        }
+        ++p;
+        if (kind == 2)
+        {
+            Memory& m = *bank->memory;
+            const uint32_t frames = four(p);
+            m.loopLong.store(frames, std::memory_order_relaxed);
+            m.loopPhase.store(four(p + 4), std::memory_order_relaxed);
+            m.tapeLeads.store(true, std::memory_order_relaxed);
+            p += kLoopHead;
+            for (uint32_t i = 0; i < frames; ++i, p += 4)
+                m.tape[i] = four(p);
+            m.measureTape();
+        }
+        else if (kind == 1)
+        {
             for (int i = 0; i < kFrames; ++i, p += 3)
             {
                 // 12 bits with a sign to 16
@@ -1287,10 +1386,12 @@ std::unique_ptr<PluginBase::Load> ReEncode::readMore(const uint8_t* data, size_t
                 bank->memory->frames[i] = ((l - 0x800u) & 0xffffu) | (r - 0x800u) << 16;
             }
         }
-        if (legacy)
-            values[pDuck] = 0.0;
+        // What an older version did not have is off, so that it sounds as it did.
+        for (int k = later; k < kProgramValues; ++k)
+            values[kInProgram[k]] = before(k);
         for (auto& program : bank->program)
-            program[iDuck] = legacy ? 0.0 : readProgramValue(p, iDuck);
+            for (int k = iDuck; k < kProgramValues; ++k)
+                program[k] = k < later ? readProgramValue(p, k) : before(k);
     }
     // The values that are no parameters
     const double* const now = bank->program[choiceOf(std::min(std::max(values[pProgram], 0.0), kPrograms - 1.0))];

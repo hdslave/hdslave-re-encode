@@ -60,6 +60,31 @@ constexpr Shape kShapes[16] = {
 
 uint32_t ringRate(int high) { return static_cast<uint32_t>(262144.0f * powerOfTwo(static_cast<float>(high & 0x7f) * (1.0f / 12.0f))); }
 
+namespace
+{
+static REENCODE_INLINE int32_t absolute(int32_t x) { return x < 0 ? -x : x; }
+static REENCODE_INLINE uint32_t placeOf(const Piece& p, uint32_t at)
+{
+    int32_t in = static_cast<int16_t>(at - p.at);
+    int32_t speed = absolute(p.speed);
+    // Before its turn, a piece that goes backwards comes up to where it will turn round, and a slow one goes as fast
+    // as the clock. What lies ahead of that may not be recorded yet.
+    if (in < 0)
+    {
+        in = p.speed < 0 ? -in : in;
+        speed = speed < 16 ? 16 : speed;
+    }
+    int32_t way = in * 16;
+    if (p.stops && in > 0)
+        way = in < 1 << p.stops ? way - static_cast<int32_t>((static_cast<uint32_t>(in) * static_cast<uint32_t>(in)) >> (p.stops - 3)) : 8 << p.stops;
+    else if (p.turns && in > 0) // out at twice the speed, and back
+        way = in * 32 - static_cast<int32_t>((static_cast<uint32_t>(in) * static_cast<uint32_t>(in)) >> (p.turns - 5));
+    else
+        way = in * speed;
+    return (p.place + static_cast<uint32_t>(p.speed < 0 ? -way : way)) & kPlaces20;
+}
+} // namespace
+
 struct Engine::Cores
 {
     // A place so far behind the clock, whichever way that goes.
@@ -68,6 +93,7 @@ struct Engine::Cores
     {
         e.view_.readLeft.store(left & kPlaces20, std::memory_order_relaxed);
         e.view_.readRight.store(right & kPlaces20, std::memory_order_relaxed);
+        e.view_.cycle.store(e.cycle_, std::memory_order_relaxed);
         e.view_.lamps[0].store(static_cast<uint16_t>(one), std::memory_order_relaxed);
         e.view_.lamps[1].store(static_cast<uint16_t>(two), std::memory_order_relaxed);
     }
@@ -144,7 +170,7 @@ struct Engine::Cores
         return times(pairOf(static_cast<float>(static_cast<int32_t>(w.l)), static_cast<float>(static_cast<int32_t>(w.r))), 1.0f / kFullScale);
     }
 #endif
-    template <int one, int two> struct Bit
+    template <int one, int two> struct Bit : WritesInput
     {
         static constexpr bool kSparse = false;
         Engine& e;
@@ -205,7 +231,7 @@ struct Engine::Cores
     };
 
     // ---- SEQ --------------------------------------------------------------------------------------------------------
-    struct Seq
+    struct Seq : WritesInput
     {
         static constexpr bool kSparse = false;
         Engine& e;
@@ -243,7 +269,7 @@ struct Engine::Cores
     };
 
     // ---- TAP --------------------------------------------------------------------------------------------------------
-    struct Tap
+    struct Tap : WritesInput
     {
         static constexpr bool kSparse = true;
         Engine& e;
@@ -280,7 +306,7 @@ struct Engine::Cores
     };
 
     // ---- RNG --------------------------------------------------------------------------------------------------------
-    template <int one, int two> struct Rng
+    template <int one, int two> struct Rng : WritesInput
     {
         static constexpr bool kSparse = false;
         static constexpr bool kFirst = one != 0, kSecond = two == 1 || two == 3, kBent = kFirst && one != 4 && two == 2;
@@ -368,7 +394,7 @@ struct Engine::Cores
     // ---- PIT --------------------------------------------------------------------------------------------------------
     // Two grains, each half a grain after the other, that move away from the clock or towards it. A smooth window hides
     // where each one begins.
-    template <bool two> struct Pit
+    template <bool two> struct Pit : WritesInput
     {
         static constexpr bool kSparse = false;
         Engine& e;
@@ -444,7 +470,7 @@ struct Engine::Cores
 
     // ---- VOX --------------------------------------------------------------------------------------------------------
     // The memory as it is; voice() does the rest, once a frame.
-    struct Vox
+    struct Vox : WritesInput
     {
         static constexpr bool kSparse = false;
         Engine& e;
@@ -460,6 +486,180 @@ struct Engine::Cores
         {
             const uint32_t lamps = 0xf0000000u >> (4 * (at >> 13));
             show(e, at << 4, at << 4, lamps >> 16, lamps & 0xffff);
+        }
+    };
+
+    // ---- CUT --------------------------------------------------------------------------------------------------------
+    // One piece after the other (pieceAt). The next one is faded in before it begins, over what lies ahead of it in the
+    // memory: when its turn comes it is there at full level, attack and all, and nothing jumps. After an edit or a jump of
+    // the song there is no such warning, so what played goes on underneath for the same time while it fades away.
+    //
+    // The echoes are written into the memory with the input, so the pieces cut them up too. They leave out the bass, and
+    // the time they take sways by a few ticks, the two sides against each other.
+    struct Cut
+    {
+        static constexpr bool kSparse = false;
+        Engine& e;
+        const uint32_t* const m;
+        // The piece that plays, while nothing is faded
+        uint32_t from, end, place, near;
+        int32_t speed;
+        float gain;
+        bool plain;       // whole places at full level
+        uint32_t read = 0;
+        // The echoes
+        uint32_t delay, beside; // of the two sides
+        const uint32_t delayTo, besideTo;
+        const bool echoes, wide, hush, coarse;
+        float level;
+        const float levelStep;
+        const Pair low, high;
+        Pair bass, tone;
+
+        Cut(Engine& engine, const uint32_t* memory)
+            : e(engine), m(memory), delay(e.echoAt_), beside(e.besideAt_), delayTo(e.echoTo_), besideTo(e.besideTo_), echoes(e.echoTo_ != 0 && (e.echoLevel_ != 0.0f || e.echoStep_ != 0.0f)),
+              wide(e.controls.flip), hush(e.hush_), coarse(e.dirtAt_ == kPlaceFeedback), level(e.echoLevel_), levelStep(e.echoStep_), low(both(e.echoLow_)), high(both(e.echoHigh_)),
+              bass(pairOf(e.echo_)), tone(pairOf(e.echo_ + 2))
+        {
+            take();
+        }
+        REENCODE_INLINE void take()
+        {
+            const Piece& p = e.piece_;
+            from = p.at;
+            end = p.at + p.ticks;
+            place = p.place;
+            speed = p.speed;
+            gain = p.gain;
+            plain = p.gain == 1.0f && p.stops == 0 && p.turns == 0 && (p.speed & 15) == 0;
+            near = e.cutStale_ || e.leave_ != 0 ? 0xffff : p.stops || p.turns ? p.ticks : e.fade_;
+        }
+        REENCODE_INLINE Pair hear(const Piece& p, uint32_t at)
+        {
+            read = placeOf(p, at);
+            REENCODE_FRESH_IF(true, e, read >> 4, (read >> 4) + 1);
+            return times(get(m, read), p.gain);
+        }
+        // Whether `next` goes on where `p` ends.
+        static bool joins(const Piece& p, const Piece& next, uint32_t at)
+        {
+            return ! p.stops && ! next.stops && ! p.turns && ! next.turns && p.speed == next.speed && p.gain == next.gain && placeOf(p, at) == placeOf(next, at);
+        }
+        static uint32_t fadeOf(const Engine& e, const Piece& a, const Piece& b)
+        {
+            const uint32_t shorter = (a.ticks < b.ticks ? a.ticks : b.ticks) / 4;
+            return e.spliceTicks_ < shorter ? e.spliceTicks_ : shorter;
+        }
+        void begin(const Piece& next)
+        {
+            e.piece_ = next;
+            const uint32_t after = (next.at + next.ticks) & 0xffff;
+            e.coming_ = pieceAt(e.cutting_, after, e.cycle_ + (after == 0));
+            e.joined_ = joins(next, e.coming_, after);
+            e.fade_ = e.joined_ ? 0 : fadeOf(e, next, e.coming_);
+            e.fadeStep_ = e.fade_ ? 1.0f / static_cast<float>(static_cast<int32_t>(e.fade_)) : 0.0f;
+        }
+        void leave(const Piece& old, const Piece& next)
+        {
+            e.leaving_ = old;
+            e.leave_ = e.leaveOf_ = fadeOf(e, old, next);
+        }
+        // Around the edge of a piece, with one that slows down, and after an edit
+        REENCODE_NOINLINE Pair edge(uint32_t at)
+        {
+            if (e.cutStale_)
+            {
+                e.cutStale_ = false;
+                Piece old = e.piece_;
+                old.at += at - ((e.last_ + 1) & 0xffff); // where the song has jumped to
+                const Piece now = pieceAt(e.cutting_, at, e.cycle_);
+                const bool same = joins(old, now, at);
+                begin(now);
+                e.leave_ = 0;
+                if (! same)
+                    leave(old, now);
+            }
+            uint32_t left = (e.piece_.at + e.piece_.ticks - at) & 0xffff;
+            if (left == 0 || left > e.piece_.ticks)
+            {
+                const Piece old = e.piece_;
+                const bool hard = e.leave_ != 0 && ! e.joined_; // there was no time for the next one to come in
+                begin(left == 0 ? e.coming_ : pieceAt(e.cutting_, at, e.cycle_));
+                if (hard)
+                    leave(old, e.piece_);
+                left = e.piece_.ticks;
+            }
+            take();
+            Pair x = hear(e.piece_, at);
+            const uint32_t shown = read;
+            if (e.leave_ != 0)
+            {
+                const float share = static_cast<float>(static_cast<int32_t>(e.leave_)) / static_cast<float>(static_cast<int32_t>(e.leaveOf_ + 1));
+                x = plusTimes(x, minus(hear(e.leaving_, at), x), share);
+                if (--e.leave_ == 0)
+                    take();
+            }
+            else if (left <= e.fade_)
+                x = plusTimes(x, minus(hear(e.coming_, at), x), static_cast<float>(static_cast<int32_t>(e.fade_ - left)) * e.fadeStep_);
+            read = shown;
+            return x;
+        }
+        template <bool usual> REENCODE_INLINE Pair now(uint32_t at)
+        {
+            if (__builtin_expect(((end - at) & 0xffff) <= near, 0))
+                return edge(at);
+            read = (place + static_cast<uint32_t>(speed * static_cast<int32_t>(static_cast<int16_t>(at - from)))) & kPlaces20;
+            REENCODE_FRESH(e, read >> 4, (read >> 4) + 1);
+            return plain ? getWhole(m, read >> 4) : times(get(m, read), gain);
+        }
+        REENCODE_INLINE Pair feed(uint32_t at, Pair x)
+        {
+            if (echoes)
+            {
+                delay += static_cast<uint32_t>(static_cast<int32_t>(delayTo - delay) >> 11);
+                beside += static_cast<uint32_t>(static_cast<int32_t>(besideTo - beside) >> 11);
+                const uint32_t turn = at & 0x7fff, sway = (turn < 0x4000 ? turn : 0x7fff - turn) >> 6, base = at << 4;
+                const uint32_t left = (base - (delay >> 11) - sway) & kPlaces20, right = (base - (beside >> 11) - (255 - sway)) & kPlaces20;
+                REENCODE_FRESH_IF(true, e, left >> 4, right >> 4, (left >> 4) + 1, (right >> 4) + 1);
+                Pair y = get(m, left, right);
+                if (wide)
+                    y = crossed(y);
+                bass = plusTimes(bass, minus(y, bass), low);
+                tone = plusTimes(tone, minus(minus(y, bass), tone), high);
+                y = tone;
+                if (__builtin_expect(coarse, 0))
+                    y = e.crushTicks_.run(y);
+                y = times(y, level);
+                level += levelStep;
+                if (hush)
+                    y = towardsZero(y);
+                const Pair sum = least(most(plus(x, y), both(-1.5f)), both(1.5f));
+                x = minusTimes(sum, times(times(sum, sum), sum), 4.0f / 27.0f);
+            }
+            if (__builtin_expect(e.opening_ != 0, 0))
+            {
+                REENCODE_FRESH_IF(true, e, at);
+                const Pair old = getWhole(m, at);
+                x = plusTimes(x, minus(old, x), static_cast<float>(static_cast<int32_t>(e.opening_)) / static_cast<float>(static_cast<int32_t>(e.openingOf_ + 1)));
+                --e.opening_;
+            }
+            return x;
+        }
+        // Rounding to 12 bits would keep the last steps of an echo for ever.
+        static REENCODE_INLINE Pair towardsZero(Pair y)
+        {
+            const Pair less = both(0.55f / kFullScale);
+            return plus(most(minus(y, less), both(0.0f)), least(plus(y, less), both(0.0f)));
+        }
+        REENCODE_INLINE void done(uint32_t at, uint32_t)
+        {
+            e.echoAt_ = delay;
+            e.besideAt_ = beside;
+            if (echoes)
+                e.echoLevel_ = level;
+            keep(e.echo_, bass);
+            keep(e.echo_ + 2, tone);
+            show(e, read, read, 0x8000u >> (at >> 13) | at >> 8, (read >> 4) & 0xff00);
         }
     };
 
@@ -493,6 +693,168 @@ namespace
 {
 int digitOf(const uint32_t* words, uint32_t step) { return static_cast<int>(words[step >> 2] >> (12 - 4 * (step & 3)) & 15); }
 } // namespace
+
+// CUT: the first operand is where (a bit for each eighth of the cycle) and what repeats (a bit for each half of a half),
+// the upper half of the second what trades places, its lower half which eighths are silent. All of that works on the start
+// of a piece, which is as long as the smallest of those parts.
+//
+// A piece that is played backwards or faster than it was recorded has to be over already. So where the piece of this very
+// moment is asked for, the one before it plays.
+namespace
+{
+// What one step does.
+struct Step
+{
+    uint32_t repeats = 0, trades = 0;
+    int motion = kForwards, odd = 0;
+    uint32_t from = 0, ticks = 0x2000; // the row of steps that an odd loop runs through
+    float fall = 0.0f;
+    bool cuts = false, silent = false;
+};
+
+// MUTATE: some of the steps do something of their own, the same each time the phrase of four cycles (A B A C) comes round.
+// The first step of the phrase stays as it is, so that there is always a place to start from. The further up, the more
+// steps, and the stranger what they do.
+void mutate(Step& s, const Cutting& c, uint32_t step, uint32_t cycle)
+{
+    static constexpr uint32_t kPhrase[4] = {0, 1, 0, 2};
+    const uint32_t part = kPhrase[cycle & 3];
+    if (part == 0 && step == 0)
+        return;
+    const uint32_t any = hash((c.first << 16 ^ c.second) * 0x9e3779b1u + (step | part << 3)), much = static_cast<uint32_t>(c.mutate * 256.0f + 0.5f);
+    if ((any & 0xff) >= ((step & 3) == 0 ? much >> 1 : much))
+        return;
+    s = Step();
+    s.cuts = true;
+    s.from = step << 13;
+    switch ((any >> 8 & 0xff) * (4 + (much * 12 >> 8)) >> 8)
+    {
+    case 0: s.repeats = 0x1000; break;                            // twice the first half
+    case 1: s.trades = step & 1 ? 0x2000 : 0x4000; break;         // another step
+    case 2: s.repeats = 0x1800; break;                            // four times the first quarter
+    case 3: s.repeats = 0x0400; s.odd = 3; break;                 // three, three and two eighths of the step
+    case 4: s.motion = kBackwards; break;
+    case 5: s.trades = 0x8000; s.repeats = 0x1000; break;
+    case 6: s.motion = kSlow; break;
+    case 7: s.repeats = 0x1c00; s.fall = -0.9f; break;            // a roll that comes up
+    case 8: s.motion = kScratch; break;
+    case 9: s.repeats = 0x1000; s.motion = kBackwards; break;
+    case 10: s.motion = kFast; break;
+    case 11: s.motion = kStop; break;
+    case 12: s.repeats = 0x0400; s.odd = 3; s.trades = 0x8000; break;
+    case 13: s.motion = kHalf; break;
+    case 14: s.silent = true; break;
+    default: s.repeats = 0x1e00; s.fall = 0.95f; break;           // a buzz that dies away
+    }
+}
+} // namespace
+
+Piece pieceAt(const Cutting& c, uint32_t at, uint32_t cycle)
+{
+    const uint32_t step = at >> 13;
+    const auto lit = [&](uint32_t k) { return (c.first >> (15 - k) & 1) != 0; };
+    Step s;
+    s.from = step << 13;
+    bool does = true;
+    switch (c.every)
+    {
+    case 1: break;
+    case 2: does = (cycle & 1) == 1; break;
+    case 3: does = (cycle & 3) == 3; break;
+    case 4: does = (hash(step | (cycle << 3)) >> 9 & 1) != 0; break;
+    default: does = false; break;
+    }
+    s.silent = does && (c.second >> (7 - step) & 1) != 0;
+    if (does && lit(step))
+    {
+        s.cuts = true;
+        s.repeats = (c.first & 0xfc) << 8;
+        s.trades = c.second & 0xfc00;
+        s.motion = motionOf(c.motion, c.second);
+        s.odd = kOdd[c.first & 3];
+        s.fall = c.fall;
+        if (s.odd != 0 && c.every != 4)
+        {
+            uint32_t first = step, end = step + 1;
+            for (; first > 0 && lit(first - 1) && (c.second >> (8 - first) & 1) == 0; --first) {}
+            for (; end < 8 && lit(end) && (c.second >> (7 - end) & 1) == 0; ++end) {}
+            s.from = first << 13;
+            s.ticks = (end - first) << 13;
+        }
+    }
+    if (c.mutate > 0.0f)
+        mutate(s, c, step, cycle);
+    Piece p;
+    if (s.silent)
+    {
+        p.at = step << 13;
+        p.ticks = 0x2000;
+        p.place = p.at << 4;
+        p.gain = 0.0f;
+        p.cut = true;
+        return p;
+    }
+    const uint32_t bits = s.repeats | s.trades, smallest = bits & (0u - bits), ticks = smallest == 0 || smallest > 0x2000 ? 0x2000 : smallest;
+    const uint32_t start = at & ~(ticks - 1);
+    const bool backwards = s.cuts && (s.motion == kBackwards) != c.reverse;
+    uint32_t from = start & ~s.repeats;
+    float done = 0.0f;
+    if (s.odd != 0)
+    {
+        const uint32_t part = s.repeats & (0u - s.repeats), into = start - s.from;
+        from = s.from + into % (static_cast<uint32_t>(s.odd) * (part == 0 || part > 0x2000 ? 0x2000 : part));
+        done = static_cast<float>(static_cast<int32_t>(into)) / static_cast<float>(static_cast<int32_t>(s.ticks - ticks > 0 ? s.ticks - ticks : 1));
+    }
+    else if (s.repeats != 0)
+        done = static_cast<float>(static_cast<int32_t>(start & s.repeats)) / static_cast<float>(static_cast<int32_t>(s.repeats));
+    from ^= s.trades;
+    if (from == start && (backwards || s.motion == kDouble || s.motion == kFast || s.motion == kScratch))
+        from -= ticks;
+    p.cut = bits != 0 || s.odd != 0 || s.motion != kForwards || backwards;
+    p.ticks = s.motion == kDouble ? ticks / 2 : ticks; // twice as fast it fits in twice
+    p.at = at & ~(p.ticks - 1);
+    p.place = (backwards ? from + ticks - 1 : from) << 4 & kPlaces20;
+    static constexpr int8_t kSpeeds[kMotions] = {16, 16, 8, 32, 16, 12, 24, 32};
+    p.speed = kSpeeds[s.motion];
+    if (backwards)
+        p.speed = -p.speed;
+    if (s.motion == kStop)
+        while (1u << p.stops < ticks)
+            ++p.stops;
+    if (s.motion == kScratch)
+        while (1u << p.turns < ticks)
+            ++p.turns;
+    if (s.fall != 0.0f && (s.repeats != 0 || s.odd != 0))
+        p.gain = s.fall > 0.0f ? 1.0f - s.fall * done : 1.0f + s.fall * (1.0f - done);
+    return p;
+}
+
+uint32_t placeIn(const Piece& p, uint32_t at) { return placeOf(p, at); }
+
+// Where recording has stopped, the newest sound and the oldest meet. What was written last goes over into what comes after
+// that place, turned round, so that a memory that is held goes round without a click.
+void Engine::heal()
+{
+    const uint32_t n = spliceTicks_ < 2048 ? spliceTicks_ : 2048;
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        const uint32_t near = (seamAt_ - i) & 0xffff, far = (seamAt_ + 1 + i) & 0xffff;
+        for (const uint32_t place : {near, far})
+            if (memory_->stale[place / kBinFrames].load(std::memory_order_relaxed))
+                clearBin(place / kBinFrames);
+        const float share = (static_cast<float>(static_cast<int32_t>(i)) + 0.5f) / static_cast<float>(static_cast<int32_t>(n));
+        const Pair now = getWhole(memory_->frames, near), then = getWhole(memory_->frames, far);
+        alignas(8) int32_t loud[2] = {static_cast<int32_t>(memory_->loud[near / kBinFrames]), 0};
+        Peak peak = peakOf(loud);
+        put(memory_->frames + near, plusTimes(then, minus(now, then), share), peak);
+        keep(loud, peak);
+        const int32_t most = loud[0] > loud[1] ? loud[0] : loud[1];
+        loudCount_ += (most != 0) - (memory_->loud[near / kBinFrames] != 0);
+        memory_->loud[near / kBinFrames] = static_cast<uint16_t>(most);
+        if (near == 0)
+            putWord(memory_->frames + kFrames, memory_->frames[0]);
+    }
+}
 
 // SEQ: each instruction's operator says in which cycles its four eighths do something.
 REENCODE_NOINLINE void Engine::newStep(uint32_t step)
@@ -544,6 +906,7 @@ void Engine::anchorCore(uint64_t ticks)
         grainOf_[i] = ~0u;
     }
     sampledOf_ = stepOf_ = groupOf_ = ~0u;
+    cutStale_ = true;
     // The buzz goes round once in 400 ticks, or in 800.
     const uint32_t round = controls.two == 4 ? 800 : 400;
     buzz_ = static_cast<uint32_t>((ticks % round << 32) / round);
@@ -561,6 +924,13 @@ void Engine::startCore()
     source_[0] = source_[1] = 0.0f;
     grainOf_[0] = grainOf_[1] = ~0u;
     sampledOf_ = stepOf_ = groupOf_ = ~0u;
+    cutStale_ = true;
+    leave_ = opening_ = 0;
+    piece_ = Piece();
+    echoAt_ = echoTo_;
+    besideAt_ = besideTo_;
+    for (float& x : echo_)
+        x = 0.0f;
 }
 
 void Engine::setCore()
@@ -645,6 +1015,17 @@ void Engine::setCore()
         loopScale_ = kMouthLoop[c.one != 0][c.two];
         ticks_ = &Engine::run<Cores::Vox>;
         break;
+    case kCut:
+    {
+        const Cutting next = {words_[0], words_[1], c.one, c.two, c.reverse, c.fall, c.mutate};
+        cutStale_ = cutStale_ || next.first != cutting_.first || next.second != cutting_.second || next.every != cutting_.every ||
+                    next.motion != cutting_.motion || next.reverse != cutting_.reverse || next.fall != cutting_.fall ||
+                    next.mutate != cutting_.mutate;
+        cutting_ = next;
+        loopScale_ = 0.0f; // nothing goes back through the analog parts
+        ticks_ = &Engine::run<Cores::Cut>;
+        break;
+    }
     default: break; // the first core's instructions are set already
     }
     if (c.core != coreOf_)

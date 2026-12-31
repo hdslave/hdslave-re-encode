@@ -45,6 +45,57 @@ template <void (*kMore)(Controls&), bool Controls::* kSwitch> void with(Controls
     kMore(c);
     c.*kSwitch = true;
 }
+// Short pieces at another speed in any cycle, echoes on both sides, and the filters around the memory
+void cuts(Controls& c)
+{
+    all(c);
+    c.core = kCut;
+    c.high1 = 0xff;
+    c.low1 = 0x0c;
+    c.high2 = 0x30;
+    c.low2 = 0;
+    c.echo = 8;
+    c.flip = true;
+    c.duck = 0.5f;
+    c.fall = 0.5f;
+    c.splice = 0.5f;
+    c.smooth = 0.9f;
+    c.bass = 0.6f;
+}
+// The same in the memory with the host's sample rate, and what takes from it there
+void clear(Controls& c)
+{
+    cuts(c);
+    c.clear = true;
+    c.low1 = 0x0e;
+    c.high2 = 0x32;
+    c.mutate = 0.5f;
+    c.sync = kSyncStraight;
+    c.cycle = 5;
+}
+void crushed(Controls& c)
+{
+    clear(c);
+    c.bits = 5;
+    c.rate = 0.4f;
+    c.place = kPlaceFeedback;
+}
+void plainly(Controls& c) // nothing but an echo
+{
+    c.core = kCut;
+    c.clear = true;
+    c.sync = kSyncStraight;
+    c.cycle = 3;
+    c.echo = 8;
+    c.feedback = 0.5f;
+}
+void round(Controls& c)
+{
+    all(c);
+    c.duck = 0.5f;
+    c.smooth = 0.9f;
+    c.bass = 0.6f;
+}
 const Scene kScenes[] = {
     {"plain-44k", 44100.0, kNop1, kNop2, nullptr},
     {"plain-353k", 352800.0, kNop1, kNop2, nullptr},
@@ -74,6 +125,16 @@ const Scene kScenes[] = {
     {"usr", 352800.0, 4, 4, allOf<kUsr>},
     {"usr-reverse", 352800.0, 4, 4, with<allOf<kUsr>, &Controls::reverse>},
     {"usr-bounce", 352800.0, 4, 4, allOf<kUsr>, true},
+    {"everything-round", 352800.0, kOsc, kSub, round},
+    {"cut", 352800.0, 4, 3, cuts},
+    {"cut-44k", 44100.0, 4, 3, cuts},
+    {"cut-16k", 16384.0, 4, 3, cuts},
+    {"cut-bounce", 352800.0, 4, 3, cuts, true},
+    {"clear-echo", 0.0, 0, 0, plainly},
+    {"clear", 0.0, 4, 3, clear},
+    {"clear-crushed", 0.0, 4, 3, crushed},
+    {"clear-protect", 0.0, 4, 3, with<clear, &Controls::protect>},
+    {"clear-bounce", 0.0, 4, 3, clear, true},
     {"song-353k", 0.0, kMul, kMsk,
      [](Controls& c) {
          c.sync = kSyncStraight;

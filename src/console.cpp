@@ -50,7 +50,9 @@ constexpr Name kNames[] = {{"freq", pFreq},     {"sync", pSync},     {"cycle", p
                            {"flip", pFlip},     {"inv", pInvert},    {"out", pOutput},    {"mix", pMix},      {"keys", pNotes},
                            // as other pages have them
                            {"input", pInput},   {"output", pOutput}, {"amount", pFeedback}, {"feedback", pFeedback}, {"invert", pInvert},
-                           {"reverse", pReverse}, {"limiter", pLimiter}, {"duck", pDuck}};
+                           {"reverse", pReverse}, {"limiter", pLimiter}, {"duck", pDuck},
+                           {"fall", pFall},     {"splice", pSplice}, {"smooth", pSmooth}, {"bass", pBass},
+                           {"echo", pEcho},     {"memory", pMemory}, {"bits", pBits},    {"rate", pRate},    {"mutate", pMutate}};
 struct Key
 {
     const char* name;
@@ -66,6 +68,8 @@ bool valueOf(uint32_t p, const char* text, double* v)
         return kParamTable[p].fromText(text, v);
     if (p == pSync && ! strcasecmp(text, "free")) // as the panel has it
         text = choiceText(p, kSyncOff);
+    if (p == pMemory && (! strcasecmp(text, "12bit") || ! strcasecmp(text, "12"))) // as "show" writes it
+        text = choiceText(p, 0);
     const bool onOff = ! choiceText(p, 2);
     for (int i = 0; const char* name = choiceText(p, i); ++i)
         if (! strcasecmp(text, name) || (onOff && text[0] == '0' + i && ! text[1]))
@@ -197,6 +201,10 @@ void Console::show()
     put("in " + text(iInput) + " limit " + text(iLimiter) + " filter " + text(iFilter) + " place " + text(iPlace));
     put("fb " + text(iFeedback) + " flip " + text(iFlip) + " inv " + text(iInvert));
     put("out " + text(iOutput) + " mix " + text(iMix) + " duck " + text(iDuck));
+    const std::string more = "bass " + text(iBass) + " smooth " + text(iSmooth);
+    put(core == kCut ? "echo " + text(iEcho) + " fall " + text(iFall) + " splice " + text(iSplice) + " " + more : more);
+    const std::string dirt = "bits " + text(iBits) + " rate " + text(iRate);
+    put(core == kCut ? "memory " + text(iMemory) + " mutate " + text(iMutate) + " " + dirt : dirt);
 }
 
 void Console::manual(const char* about)
@@ -233,7 +241,7 @@ void Console::manual(const char* about)
     }
     if (! found)
     {
-        say(kAnswer, "man cpu, bit, seq, tap, rng, pit, vox or usr: a core and its operators");
+        say(kAnswer, "man cpu bit seq tap rng pit vox usr cut: a core, its operators");
         say(kAnswer, "man and an operator: what it does");
     }
 }
@@ -363,11 +371,12 @@ void Console::run(const char* line)
 
     if (is("help"))
     {
-        say(kAnswer, "and 2000        an operator of the core and its operand");
-        say(kAnswer, "2 sub e0e8      the same in the second row");
-        say(kAnswer, "core bit        cpu bit seq tap rng pit vox usr");
+        say(kAnswer, "all 2208        an operator of the core and its operand");
+        say(kAnswer, "2 fwd 2000      the same in the second row");
+        say(kAnswer, "core bit        cut cpu bit seq tap rng pit vox usr");
         say(kAnswer, "= t*(t>>8&a)    a formula for usr, of t n a b");
-        say(kAnswer, "mix 40          in out mix duck fb freq sync filter ..");
+        say(kAnswer, "mix 40          in out duck fb echo fall bass filter mutate ..");
+        say(kAnswer, "memory clear    or 12bit. bits 8 and rate 9k take away from it");
         say(kAnswer, "man seq         man and a core or an operator");
         say(kAnswer, "go b3  name my sound  show  ls  load NAME");
         say(kAnswer, "rnd bits copy paste clr undo redo bounce wipe reset");
@@ -395,7 +404,7 @@ void Console::run(const char* line)
         for (int core = 0; words == 2 && core < kCores; ++core)
             if (! strcasecmp(word[1], coreName(core)))
                 return plugin_.takeCore(core);
-        return say(kWrong, "core and one of cpu bit seq tap rng pit vox usr");
+        return say(kWrong, "core and one of cut cpu bit seq tap rng pit vox usr");
     }
     if (is("reset"))
     {
@@ -484,7 +493,17 @@ void Console::run(const char* line)
             slot = opOf(core, 0, word[i]) > 0 ? 0 : opOf(core, 1, word[i]) >= 0 ? 1 : 0;
         const int op = opOf(core, slot, word[i]);
         if (op < 0)
+        {
+            for (int other = 0; other < kCores; ++other)
+                if (opOf(other, 0, word[i]) > 0 || opOf(other, 1, word[i]) > 0)
+                {
+                    char s[80];
+                    std::snprintf(s, sizeof s, "%s is of the core %s. type core %s first", word[i], coreName(other), coreName(other));
+                    lower(s);
+                    return say(kWrong, s);
+                }
             return say(kWrong, kWho);
+        }
         ++i;
         if (i < words && opOf(core, 0, word[i]) < 0 && opOf(core, 1, word[i]) < 0)
         {

@@ -6,7 +6,7 @@
 #   The unit: cmake -S . -B build-unit -DCMAKE_TOOLCHAIN_FILE=cmake/sp16plugins-unit.cmake && cmake --build build-unit
 #   Its ZIP:  cmake --build build-unit --target sp16-zip
 cmake_minimum_required(VERSION 3.16)
-project(ReEncode VERSION 0.1.0 LANGUAGES C CXX)
+project(ReEncode VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,7 +17,7 @@ endif()
 
 include(cmake/sp16plugins.cmake)
 
-set(REENCODE_DSP src/dsp/cores.cpp src/dsp/engine.cpp src/dsp/formula.cpp)
+set(REENCODE_DSP src/dsp/clear.cpp src/dsp/cores.cpp src/dsp/engine.cpp src/dsp/formula.cpp)
 # No fused multiply-adds: they would move the last bit between builds and tools.
 set_source_files_properties(${REENCODE_DSP} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 set_source_files_properties(tests/plain_engine.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
@@ -66,7 +66,7 @@ target_include_directories(re-encode-plugin-test PRIVATE "${SP16PLUGINS_INCLUDE_
 find_package(Threads REQUIRED)
 target_link_libraries(re-encode-plugin-test PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
 target_compile_options(re-encode-plugin-test PRIVATE -Wall -Wextra -Wno-unused-parameter)
-target_compile_definitions(re-encode-plugin-test PRIVATE REENCODE_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(re-encode-plugin-test PRIVATE REENCODE_VERSION="${PROJECT_VERSION}" REENCODE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 add_dependencies(re-encode-plugin-test re-encode)
 add_test(NAME plugin COMMAND re-encode-plugin-test $<TARGET_FILE:re-encode>)
 

@@ -1,10 +1,14 @@
-hdslave re:encode 0.1.0
+hdslave re:encode 0.2.0
 =======================
 
-A programmable memory effect: it writes the sound into a coarse 12-bit
-memory and reads it back in the wrong order. Two instructions of
-sixteen bits decide how. Echoes, stutters, reverse, half speed,
-chorus, scratching, crushed bits, talking loops and digital ruin.
+A rhythmic echo. It cuts the last bars of a sound into eight steps and
+plays them again: repeated, swapped, backwards, scratched, at another
+speed, or not at all. Echoes in note values run through the cuts, and
+the bass and the kick stay where they are. The echoes are as clear as
+the sound that goes in, or as rough as you like: take away bits, lower
+the sample rate, filter them, or use the old 12-bit memory. Behind that
+is a small programmable machine with eight more cores: crushed bits,
+taps, rings, pitch, vowels and formulas of your own.
 
 Installing
   Unzip this file on your computer. On the USB stick you start your
@@ -20,30 +24,59 @@ Installing
   To remove re:encode, delete re-encode.clap and the re-encode folder.
 
 First steps
-  Put re:encode in a track's effect slot and play a loop. Turn the
-  selector through the thirty programs. A has dub echoes and taps,
-  B cuts up the beat and C moves pitch and clock. On CODE, tap bits,
-  or tap CORE to choose what the instructions work on. On CLOCK, tap
-  FREE and drag on the ruler.
+  Put re:encode in a track's effect slot and play a drum loop. Turn the
+  selector through the thirty programs. A is grooves and echoes, B is
+  fills and pieces that turn, C is colour and the other cores.
 
-  Try A1 Low Orbit. Slide MIX at the top of any page, then drag
-  DUCK on SIGNAL to leave more space around the kick. On B8 Borrowed Time,
-  listen for the longer fill every other bar. Tap the words under the
-  bits to change a step in SEQ or a mouth sound in VOX.
+  On PLAY, tap a length beside REPEAT: each lit step plays that length
+  again and again. Tap a step at the top: cut, silent, as recorded.
+  Tap 1:4 beside WHEN, and the cuts come as a fill every fourth time
+  round. DICE throws another pattern, UNDO takes it back. Tap BEND and
+  hold a finger on 1/2: everything drops to half speed until you let
+  go.
 
-Playing the rhythm
-  Try B0 Side Step with a single hit on the downbeat. Listen for
-  two replies and a gap. C9 moves both replies a 32nd note later on
-  alternate bars. A2 plays three taps against two.
+PLAY
+  The tiles  the eight steps of the memory, with the sound that will
+             be heard in each. The number says where it comes from.
+  REPEAT     plays the start of a part again. Two lengths make four.
+  ODD        x3, x5, x7: loops of that many of the shortest length.
+             They run against the beat.
+  SWAP       lets neighbours of that length trade places.
+  REV        turns the cut steps round.
+  MOVE       forward, back, half, double, down to a stop, 3/4 (a fourth
+             down), 3/2 (a fifth up), or a scratch.
+  WHEN       off, always, every second or fourth time, or at random.
+  MUTATE     drag it: that many steps do something of their own, in a
+             phrase of four rounds.
+  FALL       to the right each repeat is quieter, to the left louder.
+  HOLD       stops recording. The loop goes on, also after STOP.
+  BEND       turns the tiles into eight speeds, from STOP to 2X. Let
+             go, and the memory is back in time with the song.
 
-  On B0, enter AND 0000 XOR 0000 on TTY. On CODE, slide from
-  the third bit in the top row to the fifth. The repeat gets shorter.
-  Lift to leave a flip in place. Tap it again to clear it.
-  After a bar, tap PROTECT. Hold 2/3 on the CLOCK page and slide to
-  3/2. Release to rejoin a running song in sync. The same pads are
-  under the memory strip on CODE, SIGNAL and BANK.
+SOUND (drag a box sideways)
+  ECHO       how late the echoes are, in notes. FEEDBACK how long.
+  TONE       low-pass to the left, high-pass to the right.
+  BITS       takes bits away. OFF is all sixteen.
+  RATE       lowers the sample rate. OFF is that of the host.
+  DUCK       turns the echoes down when a hit comes in.
+  DRIVE, OUTPUT  the level into the memory and behind it all.
+  BASS       what is below this note goes past the memory.
+  SMOOTH     rounds off the edge of a low sample rate. 0 % is raw.
+  SPLICE     how softly one piece goes over into the next.
+  CLEAR, 12 BIT  the two memories. The sound goes along when you change.
+  FLIP       echoes go from side to side, each side with its own note.
+  BYPASS, ON IN, ON ECHO, ON OUT  where TONE, BITS and RATE work.
+
+CLOCK
+  Hold a finger on 2/3 at the top and slide to 3/2. The memory changes
+  speed and finds its place in the song again when you let go.
+
+For those who want the bits
+  CODE shows the two instructions behind PLAY, and TTY has a line to
+  type on. Tap CORE for the other cores.
 
 The cores
+  cut  the steps of PLAY
   cpu  the address that is read: the classic one
   bit  the 12 bits of each sample
   seq  eight steps: mute, backwards, half, double, rolls, other steps
@@ -73,26 +106,27 @@ The console
   TTY has a line to type on. HELP lists the commands, MAN and a core
   or an operator explains it. Try:
 
-    and 2000            eighths twice
+    all 3309 fwd 0000   the two instructions of A0
+    bits 6              six bits are left
+    memory clear        the clear memory
     core tap            another core
     = t*(t>>9&a)        a formula
     mix 40              blend in the effect
-    duck 60             lower it on each hit
+    echo 1/8.           a dotted eighth
+    duck 60             lower the echoes on each hit
     show                the whole program
 
 Other controls
   FREQ      The clock. Slow ones sound dark and gritty.
   SYNC, CYCLE  Fit the memory to the song.
-  PROTECT   Stops writing: what is in the memory repeats.
+  PROTECT   The same as HOLD.
   RESET     Back to the start, and the memory is emptied unless it is
             protected. The selector's push does the same. In a song
             that plays with SYNC on, the place stays with the song.
   BOUNCE    Records one cycle of the result into the memory, to cut it
             up again. UNDO goes back.
-  INPUT, OUTPUT  Each drives a soft clipper.
-  DUCK      Pulls the effect down as a hit arrives. The dry sound and
-            feedback stay the same. Also on BANK with SHIFT + encoder 2.
-  FILTER    Low-pass to the left, high-pass to the right.
+  INPUT     The same as DRIVE.
+  FILTER    The same as TONE.
   FEEDBACK  Up to 110 %. Watch your ears. Turned down, or with RESET,
             every loop ends.
 
@@ -108,8 +142,9 @@ Bank files
 
 Good to know
   All thirty programs are saved with the project, and the memory too
-  while it is protected. Projects from 0.1.0 open with DUCK at zero.
-  Save a copy if you still use 0.1.0. It cannot open the new format.
+  while it is on hold. Projects from 0.1.0 open with their own programs
+  and sound as they did. Load a preset to hear the new ones. Version
+  0.1.0 cannot open what 0.2.0 has saved, so keep a copy.
 
 Status
   Tested on a desktop computer and on an emulated SP-16 processor. Not

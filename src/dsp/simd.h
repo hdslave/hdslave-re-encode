@@ -68,6 +68,9 @@ REENCODE_INLINE F4 four(Pair a, Pair b) { return {vcombine_f32(a, b)}; }
 REENCODE_INLINE Pair low(F4 a) { return vget_low_f32(a.v); }
 REENCODE_INLINE Pair high(F4 a) { return vget_high_f32(a.v); }
 
+// The nearest whole number, for -32768 < a < 32768
+REENCODE_INLINE Pair nearest(Pair a) { return vcvt_f32_s32(vsub_s32(vcvt_s32_f32(vadd_f32(a, vdup_n_f32(32768.5f))), vdup_n_s32(32768))); }
+
 struct U4 // whole numbers without a sign, for places and for parts of a turn
 {
     uint32x4_t v;
@@ -156,6 +159,11 @@ REENCODE_INLINE Pair absOf(Pair a) { return {a.l < 0 ? -a.l : a.l, a.r < 0 ? -a.
 REENCODE_INLINE Pair crossed(Pair a) { return {a.r, a.l}; }
 REENCODE_INLINE float mostOf(Pair a) { return a.l > a.r ? a.l : a.r; }
 REENCODE_INLINE F4 four(Pair a, Pair b) { return {{a.l, a.r, b.l, b.r}}; }
+REENCODE_INLINE Pair nearest(Pair a)
+{
+    const auto whole = [](float v) { return static_cast<float>(static_cast<int32_t>(v + 32768.5f) - 32768); };
+    return {whole(a.l), whole(a.r)};
+}
 REENCODE_INLINE Pair low(F4 a) { return {a.v[0], a.v[1]}; }
 REENCODE_INLINE Pair high(F4 a) { return {a.v[2], a.v[3]}; }
 

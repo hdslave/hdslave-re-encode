@@ -145,10 +145,10 @@ class ReEncode final : public PluginBase
     };
     struct Step : Moment // of the history
     {
-        static_assert(kProgramValues < 31, "mask");
-        static constexpr uint32_t kNameBit = uint32_t(1) << kProgramValues;
-        static constexpr uint32_t kAllMask = (uint32_t(1) << (kProgramValues + 1)) - 1;
-        uint32_t mask = 0;              // which values of the program (and its name) this step owns
+        static_assert(kProgramValues < 63, "mask");
+        static constexpr uint64_t kNameBit = uint64_t(1) << kProgramValues;
+        static constexpr uint64_t kAllMask = (uint64_t(1) << (kProgramValues + 1)) - 1;
+        uint64_t mask = 0;              // which values of the program (and its name) this step owns
         double protect = -1.0;          // below 0: it did not change
         uint32_t ticket = 0;            // of the memory that belongs to it, 0: none does
         std::unique_ptr<Memory> memory; // once the sound has given it back
@@ -159,9 +159,9 @@ class ReEncode final : public PluginBase
     void changeProgram(int to);
     void read(State& s) const;
     static void copyProgram(const State& s, const char (*names)[kNameSize], int program, Moment& m);
-    static uint32_t diffMask(const Moment& a, const Moment& b);
+    static uint64_t diffMask(const Moment& a, const Moment& b);
     static void trimSteps(std::vector<Step>& list, bool withMemory);
-    void put(const Moment& here, const Moment& m, uint32_t mask);
+    void put(const Moment& here, const Moment& m, uint64_t mask);
     Step& remember(const Moment& before, bool withMemory = false); // for UNDO, ahead of an edit
     static int latest(const std::vector<Step>& list, int program);
     void goBack(bool undo, const Moment& now);
@@ -201,7 +201,9 @@ class ReEncode final : public PluginBase
     int resetSeen_ = 0;
     bool changed_ = true; // the engine has to look at its controls
     bool written_ = false; // and at the formula
-    std::atomic<int> bounced_[5]{}; // the program that became a bounce, its core and operators, and WRITE PROTECT, before
+    // The program that became a bounce, what that changes of it, and WRITE PROTECT, all before
+    static constexpr int kBecome = 6, kBecomes[kBecome] = {iCore, iOp1, iOp2, iHigh2, iLow2, iMutate};
+    std::atomic<double> bounced_[kBecome + 2]{};
 
     // [main]
     char names_[kPrograms][kNameSize];

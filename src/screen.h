@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-hdslave-Plug-in-1.0
 //
-// The plug-in's page, in letters and blocks of one size: what plays, the memory with its three heads, and below them the
-// page of the open tab. CODE has the two instructions bit by bit, CLOCK the clock, SIGNAL the way of the sound, BANK the
-// thirty programs and TTY a console with keys of its own.
+// The plug-in's page, in letters and blocks of one size. PLAY has the eight steps of the cycle as they will sound and four
+// rows of keys for what happens to them. SOUND is the way of the sound, CLOCK the clock and BANK the thirty programs. CODE has
+// the two instructions bit by bit, and beside it is TTY, a console with keys of its own.
 #pragma once
 
 #include "canvas.h"
@@ -39,12 +39,12 @@ class ReEncodeScreen
   private:
     enum Tab
     {
-        kCode = kPageCode,
+        kPlay = kPagePlay,
+        kSignal = kPageSound,
         kClock = kPageClock,
-        kSignal = kPageSignal,
         kBank = kPageBank,
-        kTty,
-        kTabs
+        kCode = kPageCode,
+        kTty // half of the key of CODE
     };
     enum Over // what lies over the page of a tab
     {
@@ -69,7 +69,7 @@ class ReEncodeScreen
     struct Look
     {
         double v[kValues];
-        uint8_t tab, over, bank, file, keys, clipIn, clipOut;
+        uint8_t tab, over, bank, file, keys, bends, clipIn, clipOut;
         uint16_t actions;
         int16_t write, left, right; // columns of the strip
         int16_t in, out, gain;      // meters, in pixels
@@ -77,7 +77,7 @@ class ReEncodeScreen
         int16_t bounce;             // per cent, -1: none
         uint16_t lamps[2];
         float hertz;
-        uint32_t names, console;
+        uint32_t names, console, cycle;
         uint8_t bins[kStripBins];
     };
     struct Target
@@ -91,8 +91,12 @@ class ReEncodeScreen
             kBit,    // flips the bit `value` of the byte `param`
             kDigit, // cycle one four-bit step without touching its neighbour
             kNext,   // the next choice
+            kStep,   // of PLAY: as it is, cut, silent
+            kPart,   // of PLAY: flips the bit `value` of the byte `param`
+            kOdd,    // of PLAY: the next odd number of those
+            kMove,   // of PLAY: how the pieces are played
+            kBends,  // of PLAY: the steps are the clock's speeds, or steps again
             kChoose, // sets `param` to `value`
-            kPlace,  // the same, but the choice that is set goes off
             kAct,
             kTab,
             kOpen, // or closes: what lies over the page
@@ -114,6 +118,8 @@ class ReEncodeScreen
     void draw(Canvas& c, int panel, const Look& v);
     void drawStatus(Canvas& c, const Look& v);
     void drawStrip(Canvas& c, const Look& v);
+    void drawSteps(Canvas& c, const Look& v);
+    void drawPlay(Canvas& c, const Look& v);
     void drawInstruction(Canvas& c, int slot, const Look& v);
     void drawLamps(Canvas& c, int slot, const Look& v);
     void drawCores(Canvas& c, const Look& v);
@@ -127,6 +133,8 @@ class ReEncodeScreen
     void drawTabs(Canvas& c, const Look& v);
     Target hit(int x, int y) const;
     Target hitBar(int x) const;
+    Target hitPlay(int x, int y) const;
+    void cut(const Target& t);
     void act(const Target& t);
     void bend(int pad);
     void moveBit(int x);
@@ -145,8 +153,8 @@ class ReEncodeScreen
     static_assert(kPanels <= SIXTEEN_SCREEN_MAX_DIRTY, "each panel is a rectangle of its own");
     bool valid_ = false;
     Look shown_ = {};
-    int tab_ = kCode, over_ = kNothing;
-    int page_ = kPageCode; // of the encoders: that of the tab, or of the one before when it has none
+    int tab_ = kPlay, over_ = kNothing;
+    int page_ = kPagePlay; // of the encoders: that of the tab, or of the one before when it has none
     int bank_ = 0, bankOf_ = -1; // the ten that are shown, and the program they were chosen for
     int file_ = 0;               // the first of the files that are shown
     std::vector<std::string> files_;
@@ -162,6 +170,7 @@ class ReEncodeScreen
     bool down_ = false, dragging_ = false;
     int startX_ = 0;
     int held_ = -1;
+    bool bends_ = false; // PLAY shows the clock's speeds where the steps are
     int bitRow_ = 0, bitMask_ = 0, bitWord_ = 0, bitCore_ = 0, bitOp_ = 0;
     double startValue_ = 0.0;
     int startProgram_ = 0;

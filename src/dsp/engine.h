@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace reencode
 {
@@ -38,6 +39,7 @@ enum CoreKind
     kPit, // two grains that change the pitch
     kVox, // each digit is the shape of a mouth
     kUsr, // a formula
+    kCut, // pieces of the cycle in another order, with echoes of their own
     kCores
 };
 // The operators of the first core. The others have as many, with names and meanings of their own (words.h).
@@ -78,12 +80,17 @@ enum Place
 
 constexpr int kFrames = 65536; // of the memory
 constexpr int kBinFrames = 512, kBins = kFrames / kBinFrames;
+constexpr int kTape = 1 << 19; // frames of the clear memory of CUT: 11.9 seconds at 44.1 kHz
+constexpr int kTapeBin = 1024, kTapeBins = kTape / kTapeBin;
 constexpr int kChunk = 16;
 constexpr float kFullScale = 2047.0f;
 constexpr float kSilent = 1.0e-6f; // -120 dB: an input below it does not keep the engine awake, nor wake it
 constexpr double kFastestClock = 352800.0;
 constexpr int kCycles = 7;
 extern const float kCycleBeats[kCycles]; // 8/1 .. 1/8, in quarter notes
+constexpr int kEchoes = 15;
+extern const double kEchoBeats[kEchoes]; // none, 1/32 .. 1/1, in quarter notes
+extern const double kEchoBeside[kEchoes]; // what part of that the other side has with FLIP, so that both are on the grid
 
 struct Controls
 {
@@ -100,7 +107,16 @@ struct Controls
     float feedback = 0.0f; // 1 = 100 %
     bool flip = false, invert = false;
     float mix = 1.0f;
-    float duck = 0.0f; // maximum reduction of the wet return
+    float duck = 0.0f; // maximum reduction of the wet return, or of the echoes in CUT
+    int echo = 0;        // CUT: how late its echoes are, one of kEchoBeats
+    float fall = 0.0f;   // CUT: above 0 a repeated piece fades away, below it comes up
+    float splice = 0.0f; // CUT: how softly one piece goes over into the next
+    float bass = 0.0f;   // what is below this corner goes past all of it
+    float smooth = 0.0f; // filters that follow the clock, before the memory and behind it
+    float mutate = 0.0f; // CUT: how many of its steps do something else
+    bool clear = false;  // CUT: with the memory of clear.cpp in place of the one of 12 bits
+    int bits = 16;       // 1 .. 15: only so many, wherever the filter is. 16: all of them
+    float rate = 1.0f;   // the knob: how often a second the sound is taken, likewise. 1: always
 };
 
 // The laws of the knobs, which the panel and the parameter texts share.
@@ -112,6 +128,37 @@ double filterHertz(double knob);             // the sign of the knob says which 
 constexpr float kFilterDead = 0.004f;        // nearer to the middle than this is off
 uint32_t delayTicks(int eightBits);          // the exponential scale of SUB, MSK, OSC and RND, 0 .. 65535
 uint32_t rateTicks(int sevenBits);           // the same for rates, 0 .. 32768
+double bassHertz(double knob);               // 0 .. 1: 40 .. 400 Hz
+double spliceSeconds(double knob);           // 0 .. 1: up to 16 ms, finest at the start
+double rateHertz(double knob);               // 0 .. 1: 300 Hz .. 22 kHz, and 0 at the end: the sound is taken as it comes
+// What the instructions of CUT do to one piece of the cycle, for the sound and for the picture.
+struct Cutting
+{
+    uint32_t first = 0, second = 0; // the two operands: where and what repeats, what trades places and which eighths are silent
+    int every = 0, motion = 0;      // the two operators
+    bool reverse = false;
+    float fall = 0.0f;
+    float mutate = 0.0f; // how many steps do something else, 0 .. 1
+};
+// How a piece is played. The operator has the first five. The others are the lowest two bits of what trades places, which
+// go before the operator: 1 slow, 2 fast, 3 scratch.
+enum Motion { kForwards, kBackwards, kHalf, kDouble, kStop, kSlow, kFast, kScratch, kMotions };
+// The lowest two bits of what repeats: that many of its smallest parts make one loop, however long the row of steps is.
+constexpr int kOdd[4] = {0, 3, 5, 7};
+inline int motionOf(int op, uint32_t second) { return second >> 8 & 3 ? kSlow - 1 + static_cast<int>(second >> 8 & 3) : op; }
+struct Piece
+{
+    uint32_t at = 0;     // the tick at which it begins, 0 .. 65535
+    uint32_t ticks = 1;  // how long it is
+    uint32_t place = 0;  // of the memory, where it begins, in sixteenths
+    int32_t speed = 16;  // sixteenths of a place for each tick
+    uint32_t stops = 0;  // it slows down to a stop within 2 to the power of this many ticks. 0: it does not
+    uint32_t turns = 0;  // likewise: it slows down, turns round in the middle and comes back
+    float gain = 1.0f;
+    bool cut = false;
+};
+Piece pieceAt(const Cutting& c, uint32_t at, uint32_t cycle);
+uint32_t placeIn(const Piece& p, uint32_t at); // what it reads at a tick, in sixteenths of a place
 uint32_t ringRate(int high);                 // of the RNG core: 2^32 to a turn. Four turns in a cycle, and a semitone more for each step
 double syncedBeats(int sync, int cycle);     // the length of the memory in quarter notes
 
@@ -128,6 +175,13 @@ struct Memory
     uint32_t frames[kFrames + 1];
     uint16_t loud[kBins];             // the largest sample in each stretch
     std::atomic<bool> stale[kBins]{}; // stretches that RESET emptied and nobody has cleared yet
+    // The clear memory (clear.cpp), at 16 bits with 16384 for full scale, and the cycle in it that is held, or would be if
+    // it were held now: where it begins, how long it is (0: nothing yet) and its place in the cycle, 2^32 to a turn.
+    uint32_t tape[kTape];
+    uint16_t tapeLoud[kBins];
+    std::atomic<bool> tapeStale[kTapeBins]{};
+    std::atomic<uint32_t> loopFrom{0}, loopLong{0}, loopPhase{0};
+    std::atomic<bool> tapeLeads{false}; // which of the two holds the sound
     std::atomic<uint32_t> edition{0}; // odd while the audio thread may write to it, and never the same again
     const uint32_t number = ++made;   // no two have the same
     // For the history of the main thread: which step a memory that comes back belongs to, and whether it was ever played.
@@ -138,6 +192,9 @@ struct Memory
     // [main] Copies the kFrames frames. False where the audio thread may have written meanwhile: the copy is then a mix of
     // older and newer sound.
     bool read(uint32_t* to) const;
+    // [main] The same for the loop in the clear memory: loopLong frames of it. measureTape() is for one that was put there.
+    bool readLoop(std::vector<uint32_t>& to, uint32_t& phase) const;
+    void measureTape();
 
   private:
     static std::atomic<uint32_t> made;
@@ -151,6 +208,7 @@ class Engine
     {
         std::atomic<uint32_t> write{0};                                 // the last place written, 0 .. 65535
         std::atomic<uint32_t> readLeft{0}, readRight{0};                // the last ones read, in sixteenths of a place
+        std::atomic<uint32_t> cycle{0};                                 // how often the clock went round
         std::atomic<uint16_t> lamps[2]{};                               // sixteen for each instruction
         std::atomic<uint32_t> bounced{0};                               // places of the memory still to record, 0: none
         std::atomic<uint8_t> bins[kBins]{}; // how loud each stretch of the memory is
@@ -166,7 +224,8 @@ class Engine
     void update();                // [audio] after a change of the controls
     void restart(bool empty);     // [audio] RESET: back to the start, and the memory emptied unless it is protected
     void transpose(double semitones);
-    // [main] Momentary performance control, like a held note. Never written into a program.
+    // [main] Momentary performance control, like a held note. Never written into a program. 0: the clock runs down within
+    // half a second. While it is bent, CUT plays what it holds and records nothing: all of the loop bends.
     void bendClock(float rate) { bendTarget_.store(rate, std::memory_order_relaxed); }
     const char* formula(const char* text) { groupOf_ = ~0u; return formula_.compile(text); } // [audio] of the USR core
     void song(double beat, double perFrame, bool playing); // where the next frame is in the song, in quarter notes
@@ -174,7 +233,7 @@ class Engine
     // Any number of frames. Input and output may be the same buffers.
     void process(const float* inL, const float* inR, float* outL, float* outR, int n);
     // Silent until there is a sound at the input again. A recording that has begun goes on to its end, whatever it hears.
-    bool resting() const { return rested_ >= 12 && (! shadow_ || shadowLeft_ == kFrames); }
+    bool resting() const { return rested_ >= 12 && (! shadow_ || shadowLeft_ == shadowAll_); }
     bool atChunk() const { return left_ == 0; }
     int untilChunk() const { return left_ ? left_ : kChunk; }
     uint32_t tail() const { return tail_.load(std::memory_order_relaxed); } // in frames, INT32_MAX without an end [any]
@@ -187,6 +246,7 @@ class Engine
     // [audio] Records what the converter plays into this memory, one cycle of it. bounced() says when that is done; then
     // bouncedInto() goes to exchange(). Null, or any other memory, ends one that is under way.
     void bounce(Memory* into);
+    bool clear() const { return clear_; } // [audio] whether the clear memory plays
     bool bouncing() const { return shadow_ != nullptr; }
     bool bounced() const { return shadow_ && shadowLeft_ == 0; }
     Memory* bouncedInto();
@@ -238,6 +298,7 @@ class Engine
     void quietLoop();
     void willWrite();
     void wroteLast();
+    void holdOrWrite();
     void anchor(int32_t cycles);
 
     Memory* memory_ = nullptr;
@@ -274,6 +335,8 @@ class Engine
     uint32_t mask1_ = 0, rate_ = 0, depth_ = 0, multiply_ = 0;
     uint32_t mask2_ = 0, back_[2] = {}, steps_ = 0;
     bool negative_ = false, wide_ = false, half_ = false, writing_ = true;
+    bool seam_ = false; // to be mended, before the next tick
+    uint32_t seamAt_ = 0;
 
     // The other cores. Turns: 32 bits for how often and 32 for how far, of an oscillator or of a grain.
     int coreOf_ = kCpu;
@@ -307,9 +370,89 @@ class Engine
 
     // A bounce under way
     Memory* shadow_ = nullptr;
-    int shadowLeft_ = 0;
+    int shadowLeft_ = 0, shadowAll_ = kFrames;
+    uint32_t shadowTurn_ = 0; // clear.cpp: 2^32 to a cycle
     uint32_t shadowBin_ = kBins, shadowMost_ = 0;
     std::atomic<Memory*> returned_{nullptr};
+
+    // CUT: the piece that plays, the one that is on its way in, and the one that is on its way out after an edit or a jump
+    Cutting cutting_;
+    Piece piece_, coming_, leaving_;
+    bool cutStale_ = true, joined_ = false;
+    uint32_t spliceTicks_ = 0, fade_ = 0, leave_ = 0, leaveOf_ = 1;
+    float fadeStep_ = 0.0f;
+    // Its echoes. The time goes to a new one like the head of a tape machine, 11 bits below the sixteenths.
+    double beats_ = 4.0;     // in the memory, by the song's clock
+    float echoTicks_ = 0.0f; // how late the echoes will be
+    uint32_t echoAt_ = 0, echoTo_ = 0, besideAt_ = 0, besideTo_ = 0; // the second pair is for the right
+    float echoLow_ = 0.0f, echoHigh_ = 1.0f, echoLevel_ = 0.0f, echoStep_ = 0.0f;
+    alignas(16) float echo_[4] = {}; // what the two filters hold
+    uint32_t opening_ = 0, openingOf_ = 1; // ticks until new sound has faded in after PROTECT
+    void heal();
+
+    // The clear memory (clear.cpp). A head is where something is read, with 32 bits below the frame, and how fast it goes.
+    struct Head
+    {
+        int64_t x = 0, step = int64_t(1) << 32, bend = 0;
+        float gain = 1.0f;
+    };
+    bool clear_ = false;       // it plays, and not the other one
+    bool carry_ = false;       // some stretches of the one that plays are still in the other
+    bool heldNow_ = false;     // it goes round, and nothing is written
+    bool varied_ = false;      // the clock is bent
+    bool anew_ = true;         // there is nothing to fade from
+    int tapeStale_ = 0;
+    uint32_t carrySize_ = 0; // how many frames of the clear memory come from the other one
+    uint32_t ringBase_ = 0, ringSize_ = kTape, head_ = 0; // the ring in the memory, and the next frame of it to be written
+    uint64_t ringPhase_ = 0;   // the place in the cycle of its first frame, while it goes round
+    int64_t loopStep_ = int64_t(1) << 32;
+    double baseSpeed_ = -1.0, cycleFrames_ = 88200.0, realFrames_ = 88200.0, perPhase_ = 0.0;
+    Head now_, next_, nextStart_, old_;
+    uint32_t pieceCycle_ = 0, spliceFrames_ = 0;
+    int until_ = 1, fadeOf_ = 0, fadeOut_ = 0, fadeOutOf_ = 1;
+    bool prepared_ = false, softly_ = false, binWhole_ = false;
+    int64_t echoFar_[2] = {}, echoGoal_[2] = {};
+    float echoThin_ = 0.0f;
+    alignas(8) float lastEcho_[2] = {}, leapBy_[2] = {};
+    static constexpr int kLeap = 64;
+    int leap_ = 0;
+    uint32_t tapeOpening_ = 0, tapeOpeningOf_ = 1, sinceLoud_ = 0;
+    Crush crush_, crushTicks_;
+    int dirtAt_ = kPlaceOff; // where they are
+    bool wantsClear() const { return controls.core == kCut && controls.clear; }
+    bool held() const { return controls.protect || (varied_ && controls.core == kCut); }
+    void freshTape(uint32_t bin);
+    void readyTape(uint32_t from, uint32_t frames);
+    void emptyTape();
+    int64_t inRing(int64_t x) const;
+    int64_t placeInLoop(uint64_t phase) const;
+    void showLoop();
+    void holdTape();
+    void letGoTape();
+    void turnLoop();
+    void leaveTapeBin(bool whole);
+    void changeMemory();
+    void carried();
+    void carryBin(uint32_t bin);
+    void adoptLoudness();
+    void hear(Head& h, float* to, int n);
+    Head headOf(const Piece& p, int32_t in, uint32_t head) const;
+    bool goesOn(const Head& a, const Head& b) const;
+    int32_t framesTo(uint32_t tick, uint32_t most) const;
+    void beginPiece(Piece p, uint32_t cycle);
+    void prepare(uint32_t head);
+    void cuts(float* wet, int n, uint32_t head);
+    int together(int n);
+    void echoesTo(float* y, int n);
+    void writeTape(const float* x, int n);
+    void framesClear(const float* inL, const float* inR, float* outL, float* outR, int n);
+    void coarse(float* x, int n);
+    void recordClear(const float* wet, int n);
+    void followClear();
+    bool gather(const float* inL, const float* inR, float* in, float* bass, int n);
+    void join(float* wet, int n);
+    void giveOut(float* wet, const float* bass, float* outL, float* outR, int n);
+    bool turned() const { return controls.reverse && controls.core != kCut; } // CUT turns its pieces, not the clock
 
     // The analog side
     float rate2_ = 44100.0f, glide_ = 1.0f;
@@ -318,7 +461,12 @@ class Engine
     Lift lift1_, lift2_;
     Trim trim_;
     Limiter limiter_;
-    Filter filter_;
+    Filter filter_, before_, behind_;
+    Split split_;
+    float knobBass_ = 0.0f, setBass_ = -1.0f, split1_ = 0.0f, splitStep_ = 0.0f; // the last two: how much of it is split
+    float smoothAt_ = 0.0f, knobSmooth_ = 0.0f; // the corner of the last two, 0: they are out of the way
+    float echoOf_[2] = {-1.0f, 0.0f}; // the clock and the knob that its filters were made for
+    void follow();
     alignas(16) float back2_[2] = {}, dc_[2] = {};
     float dcStep_ = 0.0f;
     float duckAttack_ = 0.0f, duckRelease_ = 0.0f;

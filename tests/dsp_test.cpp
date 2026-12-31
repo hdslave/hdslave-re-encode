@@ -2079,9 +2079,331 @@ void slowRates()
             CHECK(left == 0, "%d places never written at %.0f Hz and %.0f bpm", static_cast<int>(left), rate, bpm);
         }
 }
+// ---- The clear memory of CUT ------------------------------------------------------------------------------------
+
+Controls clearly()
+{
+    Controls c;
+    c.core = kCut;
+    c.clear = true;
+    c.sync = kSyncStraight;
+    c.cycle = 3; // a bar: 88,200 frames at 120 beats a minute
+    return c;
+}
+Controls clearAnything()
+{
+    Controls c = anything();
+    c.core = kCut;
+    c.clear = true;
+    c.one = upTo(5);
+    c.two = upTo(5);
+    c.reverse = upTo(6) == 0;
+    c.protect = upTo(6) == 0;
+    c.echo = upTo(kEchoes);
+    c.fall = 2.0f * unit() - 1.0f;
+    c.splice = unit();
+    c.smooth = upTo(2) ? 0.0f : unit();
+    c.bass = upTo(2) ? 0.0f : unit();
+    c.duck = upTo(2) ? 0.0f : unit();
+    c.mutate = upTo(2) ? 0.0f : unit();
+    c.bits = upTo(2) ? 16 : 1 + upTo(16);
+    c.rate = upTo(2) ? 1.0f : unit();
+    return c;
+}
+// In the song, at 120 beats a minute, `beat` quarter notes from its start.
+Stereo play(Engine& e, const Stereo& in, double beat, double bpm = 120.0, int block = 64)
+{
+    Stereo out(in.l.size());
+    const double per = bpm / 60.0 / 44100.0;
+    const int n = static_cast<int>(in.l.size());
+    for (int at = 0; at < n; at += block)
+    {
+        e.song(beat + at * per, per, true);
+        e.process(in.l.data() + at, in.r.data() + at, out.l.data() + at, out.r.data() + at, std::min(block, n - at));
+    }
+    return out;
+}
+float farthest(const Stereo& a, size_t from, const Stereo& b, size_t with, size_t n, float level = 1.0f)
+{
+    float most = 0.0f;
+    for (size_t i = 0; i < n; ++i)
+        most = std::max({most, std::fabs(a.l[from + i] - level * b.l[with + i]), std::fabs(a.r[from + i] - level * b.r[with + i])});
+    return most;
+}
+constexpr float kStep = 1.0f / 16384.0f; // of the clear memory
+
+// What goes in comes out, at once and to the last bit there is; a repeat and an echo are the sound itself.
+void clearCopies()
+{
+    const Stereo in = noise(88200 * 2, 0.7f);
+    {
+        Engine e;
+        e.init(44100.0);
+        e.controls = clearly();
+        e.reset();
+        const Stereo out = play(e, in, 0.0);
+        const float off = farthest(out, 0, in, 0, in.l.size());
+        CHECK(off <= 0.51f * kStep, "what goes straight through is off by %g", static_cast<double>(off));
+    }
+    {
+        // The second eighth of the bar plays the first one once more, and the sixth goes backwards through the fifth.
+        Engine e;
+        e.init(44100.0);
+        e.controls = clearly();
+        e.controls.one = 1;
+        e.controls.high1 = 0x40;
+        e.controls.high2 = 0x20;
+        e.reset();
+        const Stereo out = play(e, in, 0.0);
+        const float off = farthest(out, 11025, in, 0, 11000);
+        CHECK(off <= 0.51f * kStep, "a step that plays the one before is off by %g", static_cast<double>(off));
+        e.controls.high1 = 0x04;
+        e.controls.high2 = 0;
+        e.controls.two = kBackwards;
+        e.update();
+        const Stereo back = play(e, in, 4.0);
+        float most = 0.0f;
+        for (size_t i = 0; i < 11000; ++i)
+            most = std::max(most, std::fabs(back.l[5 * 11025 + i] - in.l[5 * 11025 - 1 - i]));
+        CHECK(most <= 0.51f * kStep, "a step backwards is off by %g", static_cast<double>(most));
+    }
+    {
+        // An echo of a quarter note at a half
+        Engine e;
+        e.init(44100.0);
+        e.controls = clearly();
+        e.controls.echo = 9;
+        e.controls.feedback = 0.5f;
+        e.reset();
+        Stereo hit(88200);
+        const Stereo part = noise(2000, 0.5f);
+        std::copy(part.l.begin(), part.l.end(), hit.l.begin());
+        std::copy(part.r.begin(), part.r.end(), hit.r.begin());
+        const Stereo out = play(e, hit, 0.0);
+        double same = 0.0, all = 0.0;
+        for (size_t i = 0; i < 2000; ++i)
+        {
+            const double x = 0.5 * static_cast<double>(part.l[i]), d = static_cast<double>(out.l[22050 + i]) - x;
+            all += x * x;
+            same += d * d;
+        }
+        CHECK(same < 0.02 * all, "an echo is off by %.1f dB", 10.0 * std::log10(same / all)); // of the bass below 60 Hz
+    }
+}
+
+// The same with and without NEON, and whatever the blocks
+void clearTwins()
+{
+    const Stereo in = noise(30000, 0.6f);
+    for (int round = 0; round < 60; ++round)
+    {
+        Controls c = clearAnything();
+        c.freq = 0.5f + 0.5f * unit(); // many cycles of it
+        if (c.sync != kSyncOff)
+            c.cycle = kCycles - 1;
+        Engine e;
+        e.init(44100.0);
+        e.controls = c;
+        e.reset();
+        const Stereo a = run(e, in);
+        Stereo b(in.l.size());
+        plainRender(&c, "", in.l.data(), in.r.data(), b.l.data(), b.r.data(), static_cast<int>(in.l.size()));
+        const float off = farthest(a, 0, b, 0, in.l.size());
+        CHECK(off < (c.feedback < 1.0f ? 0.004f : 0.05f), "bits %d rate %.2f place %d limiter %d gain %.2f round %d: %d %02x%02x %d %02x%02x differ by %f", c.bits, double(c.rate), c.place, c.limiter, double(c.input), round, c.one, static_cast<unsigned>(c.high1), static_cast<unsigned>(c.low1), c.two,
+              static_cast<unsigned>(c.high2), static_cast<unsigned>(c.low2), static_cast<double>(off));
+        CHECK(std::isfinite(peak(a)) && peak(a) < 4.0f, "round %d: a peak of %f", round, static_cast<double>(peak(a)));
+    }
+}
+void clearBlocks()
+{
+    const Stereo in = noise(44100, 0.6f);
+    for (int round = 0; round < 80; ++round)
+    {
+        // Four settings one after the other, with a note and a RESET in between
+        Controls c[4];
+        for (Controls& x : c)
+        {
+            x = clearAnything();
+            x.cycle = 3 + upTo(kCycles - 3);
+            x.clear = upTo(5) != 0;
+        }
+        const bool playing = upTo(3) != 0;
+        const double perFrame = (60.0 + upTo(140)) / 60.0 / 44100.0, from = upTo(64) + unit(), notes[4] = {0.0, upTo(3) ? 0.0 : upTo(24) - 12.0, 0.0, 0.0};
+        const bool empties = upTo(4) == 0;
+        Stereo whole(in.l.size()), split(in.l.size());
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            Engine e;
+            e.init(44100.0);
+            Stereo& out = pass ? split : whole;
+            int at = 0;
+            for (int part = 0; part < 4; ++part)
+            {
+                e.controls = c[part];
+                part == 0 ? e.reset() : e.update();
+                e.transpose(notes[part]);
+                if (part == 2 && empties)
+                    e.restart(true);
+                for (const int end = 11008 * (part + 1); at < end;)
+                {
+                    const int m = std::min(end - at, pass ? 1 + upTo(64) : 64);
+                    e.song(from + at * perFrame, perFrame, playing);
+                    e.process(in.l.data() + at, in.r.data() + at, out.l.data() + at, out.r.data() + at, m);
+                    at += m;
+                }
+            }
+        }
+        size_t first = 0;
+        while (first < in.l.size() && whole.l[first] == split.l[first] && whole.r[first] == split.r[first])
+            ++first;
+        const Controls& w = c[std::min(first / 11008, size_t(3))];
+        const size_t at = std::min(first, in.l.size() - 1);
+        CHECK(first == in.l.size(), "round %d: from %zu on, clear %d sync %d hold %d echo %d bits %d rate %.2f place %d: %g and %g", round, first, w.clear, w.sync, w.protect, w.echo, w.bits,
+              static_cast<double>(w.rate), w.place, static_cast<double>(whole.l[at]), static_cast<double>(split.l[at]));
+    }
+}
+
+// What is held goes round as it was, for as long as it is held; and then it records again.
+void clearHolds()
+{
+    const Stereo in = noise(88200, 0.5f), other = noise(88200, 0.5f);
+    Engine e;
+    e.init(44100.0);
+    e.controls = clearly();
+    e.reset();
+    play(e, in, 0.0);
+    e.controls.protect = true;
+    e.update();
+    for (int round = 1; round <= 3; ++round)
+    {
+        const Stereo out = play(e, other, 4.0 * round);
+        const float off = farthest(out, 64, in, 64, 88000);
+        CHECK(off <= 0.51f * kStep, "round %d of what is held is off by %g", round, static_cast<double>(off));
+    }
+    // Half a bar further it lets go, and what comes in is heard at once. What it held is still there for a step that repeats.
+    play(e, Stereo(44096), 16.0);
+    e.controls.protect = false;
+    e.update();
+    Stereo rest(44104);
+    std::copy(other.l.begin() + 44096, other.l.end(), rest.l.begin());
+    std::copy(other.r.begin() + 44096, other.r.end(), rest.r.begin());
+    const Stereo after = play(e, rest, 16.0 + 44096 / 22050.0);
+    const float off = farthest(after, 0, rest, 0, rest.l.size());
+    CHECK(off <= 0.51f * kStep, "after it was held it is off by %g", static_cast<double>(off));
+    const Stereo next = play(e, in, 20.0);
+    CHECK(farthest(next, 0, in, 0, in.l.size()) <= 0.51f * kStep, "nor does the ring's end leave a trace");
+    // An octave up, the bar goes round in half the time.
+    e.transpose(12.0);
+    const Stereo up = play(e, Stereo(88200), 24.0);
+    e.transpose(0.0);
+    double same = 0.0, all = 0.0;
+    for (size_t i = 200; i < 44000; ++i)
+    {
+        const double a = static_cast<double>(up.l[i]), b = static_cast<double>(up.l[44100 + i]);
+        all += a * a;
+        same += (a - b) * (a - b);
+    }
+    CHECK(all > 100.0 && same < 0.02 * all, "an octave up, %.1f and %.1f between two rounds", all, same);
+}
+
+// Half and double speed, three quarters and three halves: the pitch that belongs to it and little else
+void clearSpeeds()
+{
+    const struct
+    {
+        int op, more;
+        double ratio;
+    } all[] = {{kHalf, 0, 0.5}, {kDouble, 0, 2.0}, {0, 1, 0.75}, {0, 2, 1.5}};
+    for (const auto& s : all)
+    {
+        Engine e;
+        e.init(44100.0);
+        e.controls = clearly();
+        e.controls.one = 1;
+        e.controls.high1 = 0xff;
+        e.controls.two = s.op;
+        e.controls.high2 = s.more;
+        e.reset();
+        const Stereo in = sine(88200, 3000.0, 0.5);
+        play(e, in, 0.0);
+        const Stereo out = play(e, in, 4.0);
+        const size_t from = 11025 + 200, n = 5000;
+        const double want = measure::tone(out.l, from, from + n, 3000.0 * s.ratio);
+        double power = 0.0;
+        // What is left without the pitch
+        const double w = 2.0 * kPi * 3000.0 * s.ratio / 44100.0;
+        double a = 0.0, b = 0.0;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double h = 0.5 - 0.5 * std::cos(2.0 * kPi * (static_cast<double>(i) + 0.5) / static_cast<double>(n));
+            a += 4.0 * h * static_cast<double>(out.l[from + i]) * std::cos(w * static_cast<double>(i)) / static_cast<double>(n);
+            b += 4.0 * h * static_cast<double>(out.l[from + i]) * std::sin(w * static_cast<double>(i)) / static_cast<double>(n);
+        }
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double d = static_cast<double>(out.l[from + i]) - a * std::cos(w * static_cast<double>(i)) - b * std::sin(w * static_cast<double>(i));
+            power += d * d;
+        }
+        const double rest = 10.0 * std::log10(power / static_cast<double>(n) / 0.125);
+        CHECK(std::fabs(want - 0.5) < 0.01, "speed %.2f: %.3f of the pitch", s.ratio, want);
+        CHECK(rest < -70.0, "speed %.2f: %.1f dB of something else", s.ratio, rest);
+    }
+}
+
+// The bits and the rate that are asked for
+void clearDirt()
+{
+    Engine e;
+    e.init(44100.0);
+    e.controls = clearly();
+    e.controls.bits = 4;
+    e.controls.place = kPlaceOut;
+    e.reset();
+    const Stereo out = play(e, noise(8000, 0.9f), 0.0);
+    int far = 0;
+    for (const float x : out.l)
+        far += std::fabs(x * 8.0f - std::round(x * 8.0f)) > 1.0e-3f && std::fabs(x) < 0.89f;
+    CHECK(far == 0, "%d samples are none of 16 steps", far);
+    e.controls.bits = 16;
+    e.controls.rate = 0.0f;
+    e.update();
+    const Stereo slow = play(e, noise(44100, 0.9f), 0.5);
+    int moves = 0;
+    for (size_t i = 1; i < slow.l.size(); ++i)
+        moves += slow.l[i] != slow.l[i - 1];
+    CHECK(moves >= 590 && moves <= 602, "it moves %d times in a second", moves); // 300 times, each in two frames
+}
+
+// From one memory to the other the sound comes along.
+void clearCarries()
+{
+    const Stereo in = sine(88200 * 2, 220.5, 0.5); // a whole number of times in the bar
+    for (const bool to : {true, false})
+    {
+        Engine e;
+        e.init(44100.0);
+        e.controls = clearly();
+        e.controls.clear = ! to;
+        e.controls.cycle = 4; // half a bar
+        e.reset();
+        play(e, in, 0.0);
+        e.controls.protect = true;
+        e.update();
+        play(e, Stereo(44100), 8.0);
+        e.controls.clear = to;
+        e.update();
+        const Stereo out = play(e, Stereo(88200), 10.0);
+        for (int part = 0; part < 8; ++part)
+        {
+            const size_t from = static_cast<size_t>(part) * 11025 + 200;
+            const double got = measure::tone(out.l, from, from + 10000, 220.5);
+            CHECK(std::fabs(got - 0.5) < 0.03, "to %d, part %d: %.3f of it", to, part, got);
+        }
+    }
+}
 } // namespace
 
-// --part N OF runs every OF-th of them, starting with the N-th.
+// --part N OF runs every OF-th of them, starting with the N-th. --only NAME runs those whose names begin with it.
 int main(int argc, char** argv)
 {
     const struct
@@ -2095,14 +2417,17 @@ int main(int argc, char** argv)
                {"taps", taps}, {"rings", rings}, {"pitches", pitches}, {"formula core", formulaCore}, {"bounces", bounces},
                {"voices", voices},             {"replays", replays}, {"twins", twins}, {"endings", endings}, {"traces", traces}, {"before", before},
                {"loudness", loudness}, {"filter back", filterBack}, {"emptied", emptied}, {"other rate", otherRate}, {"cleared", cleared},
-               {"noise floor", noiseFloor}, {"slow rates", slowRates}};
+               {"noise floor", noiseFloor}, {"slow rates", slowRates},
+               {"clear copies", clearCopies}, {"clear twins", clearTwins}, {"clear blocks", clearBlocks}, {"clear holds", clearHolds},
+               {"clear speeds", clearSpeeds}, {"clear dirt", clearDirt}, {"clear carries", clearCarries}};
     int part = 1, parts = 1;
     if (argc > 3 && ! std::strcmp(argv[1], "--part"))
         part = std::atoi(argv[2]), parts = std::atoi(argv[3]);
+    const char* const only = argc > 2 && ! std::strcmp(argv[1], "--only") ? argv[2] : "";
     int i = 0;
     for (const auto& t : all)
     {
-        if (i++ % parts != part - 1)
+        if (i++ % parts != part - 1 || std::strncmp(t.name, only, std::strlen(only)) != 0)
             continue;
         rng.seed(20261225); // the same numbers in any part
         const int before = failures;

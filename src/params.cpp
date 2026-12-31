@@ -18,13 +18,15 @@ namespace
 {
 const char* const kSyncNames[] = {"Off", "Dotted", "Triplet", "Straight"};
 const char* const kCycleNames[] = {"8/1", "4/1", "2/1", "1/1", "1/2", "1/4", "1/8"};
+const char* const kEchoNames[] = {"Off", "1/32", "1/16T", "1/16", "1/8T", "1/16.", "1/8", "1/4T", "1/8.", "1/4", "5/16", "1/4.", "1/2", "1/2.", "1/1"};
 const char* const kPlaceNames[] = {"Off", "In", "Feedback", "Out"};
 const char* const kNoteNames[] = {"Off", "Bits", "Freq", "Program", "Restart"};
+const char* const kMemoryNames[] = {"12 Bit", "Clear"};
 const char* const kOffOn[] = {"Off", "On"};
 const char* const kResetNames[] = {"Turn >", "< Turn"};
 
 static_assert(std::size(kSyncNames) == static_cast<size_t>(kSyncs) && std::size(kCycleNames) == static_cast<size_t>(kCycles), "names");
-static_assert(std::size(kPlaceNames) == static_cast<size_t>(kPlaces) && std::size(kNoteNames) == static_cast<size_t>(kNoteModes), "names");
+static_assert(std::size(kPlaceNames) == static_cast<size_t>(kPlaces) && std::size(kNoteNames) == static_cast<size_t>(kNoteModes) && std::size(kEchoNames) == static_cast<size_t>(kEchoes), "names");
 
 struct Names
 {
@@ -40,7 +42,9 @@ Names namesOf(uint32_t p)
     case pSync: return names(kSyncNames);
     case pCycle: return names(kCycleNames);
     case pPlace: return names(kPlaceNames);
+    case pEcho: return names(kEchoNames);
     case pNotes: return names(kNoteNames);
+    case pMemory: return names(kMemoryNames);
     case pReset: return names(kResetNames);
     case pReverse:
     case pProtect:
@@ -203,6 +207,91 @@ bool partFromText(const char* text, double* v)
     return true;
 }
 
+// Above 0 repeats fade away, below it they come up.
+void fallToText(double v, char* out, uint32_t size)
+{
+    if (std::fabs(v) < 0.005)
+        std::snprintf(out, size, "Off");
+    else
+        std::snprintf(out, size, v > 0.0 ? "Fade %.0f %%" : "Rise %.0f %%", std::fabs(v) * 100.0);
+}
+bool fallFromText(const char* text, double* v)
+{
+    if (! strcasecmp(text, "off"))
+    {
+        *v = 0.0;
+        return true;
+    }
+    const bool fade = ! strncasecmp(text, "fade", 4), rise = ! strncasecmp(text, "rise", 4);
+    if (! partFromText(fade || rise ? text + 4 : text, v))
+        return false;
+    *v = rise ? -*v : *v;
+    return true;
+}
+
+void bassToText(double v, char* out, uint32_t size)
+{
+    if (v < 0.005)
+        std::snprintf(out, size, "Off");
+    else
+        hertzText(out, size, "", bassHertz(v));
+}
+bool bassFromText(const char* text, double* v)
+{
+    if (! strcasecmp(text, "off"))
+    {
+        *v = 0.0;
+        return true;
+    }
+    if (! hertz(text, v) || *v <= 0.0)
+        return false;
+    *v = std::fmax(std::log10(*v / 40.0), 0.005);
+    return true;
+}
+
+void bitsToText(double v, char* out, uint32_t size)
+{
+    const int bits = static_cast<int>(v + 0.5);
+    std::snprintf(out, size, bits >= kAllBits ? "Off" : "%d bit", bits);
+}
+bool bitsFromText(const char* text, double* v)
+{
+    *v = kAllBits;
+    return ! strcasecmp(text, "off") || numberOf("bit", text, v) || numberOf("bits", text, v);
+}
+
+void rateToText(double v, char* out, uint32_t size)
+{
+    if (rateHertz(v) <= 0.0)
+        std::snprintf(out, size, "Off");
+    else
+        hertzText(out, size, "", rateHertz(v));
+}
+bool rateFromText(const char* text, double* v)
+{
+    *v = 1.0;
+    if (! strcasecmp(text, "off"))
+        return true;
+    if (! hertz(text, v) || *v <= 0.0)
+        return false;
+    *v = std::log2(*v / rateHertz(0.0)) / std::log2(rateHertz(0.5) / rateHertz(0.0)) * 0.5;
+    return true;
+}
+
+void spliceToText(double v, char* out, uint32_t size) { std::snprintf(out, size, v < 0.005 ? "Hard" : v < 0.3 ? "%.2f ms" : "%.1f ms", spliceSeconds(v) * 1000.0); }
+bool spliceFromText(const char* text, double* v)
+{
+    if (! strcasecmp(text, "hard"))
+    {
+        *v = 0.0;
+        return true;
+    }
+    if (! numberOf("ms", text, v) || *v < 0.0)
+        return false;
+    *v = std::sqrt(*v / (spliceSeconds(1.0) * 1000.0));
+    return true;
+}
+
 constexpr uint32_t kSmooth = CLAP_PARAM_IS_AUTOMATABLE;
 constexpr uint32_t kSteps = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
 constexpr uint32_t kList = kSteps | CLAP_PARAM_IS_ENUM;
@@ -211,39 +300,51 @@ constexpr uint32_t kList = kSteps | CLAP_PARAM_IS_ENUM;
 #define BYTE(p, name, def) {idOf(p), name, 0, 255, def, kSteps, hexToText, hexFromText}
 } // namespace
 
-// The defaults are the first program, Quarter Echo (programs.cpp).
+// The defaults are the first program (programs.cpp).
 const ParamInfo kParamTable[kValues] = {
     {idOf(pProgram), "Program", 0, kPrograms - 1, 0, kSteps, programToText, programFromText},
-    {idOf(pCore), "Core", 0, kCores - 1, kCpu, kList, coreToText, coreFromText},
-    {idOf(pOp1), "Operator 1", 0, kOperatorsOne - 1, kNop1, kList, opToText<0>, opFromText<0>},
-    BYTE(pHigh1, "1 High", 0),
-    BYTE(pLow1, "1 Low", 0),
-    {idOf(pOp2), "Operator 2", 0, kOperatorsTwo - 1, kSub, kList, opToText<1>, opFromText<1>},
-    BYTE(pHigh2, "2 High", 0xf0),
-    BYTE(pLow2, "2 Low", 0xe8),
+    {idOf(pCore), "Core", 0, kCores - 1, kCut, kList, coreToText, coreFromText},
+    {idOf(pOp1), "Operator 1", 0, kOperatorsOne - 1, 1, kList, opToText<0>, opFromText<0>},
+    BYTE(pHigh1, "1 High", 0x33),
+    BYTE(pLow1, "1 Low", 0x09),
+    {idOf(pOp2), "Operator 2", 0, kOperatorsTwo - 1, kForwards, kList, opToText<1>, opFromText<1>},
+    BYTE(pHigh2, "2 High", 0x00),
+    BYTE(pLow2, "2 Low", 0x00),
     {idOf(pFreq), "Freq", 0, 1, 0.5, kSmooth, freqToText, freqFromText},
     CHOICES(pSync, "Sync", kSyncs, kSyncStraight),
-    CHOICES(pCycle, "Cycle", kCycles, 4),
+    CHOICES(pCycle, "Cycle", kCycles, 2),
     CHOICES(pReverse, "Reverse", 2, 0),
     CHOICES(pProtect, "Write Protect", 2, 0),
     CHOICES(pReset, "Reset", 2, 0),
-    {idOf(pInput), "Input", -1, 1, 0.1, kSmooth, levelToText, levelFromText},
-    CHOICES(pLimiter, "Limiter", 2, 1),
-    {idOf(pFilter), "Filter", -1, 1, -0.38, kSmooth, filterToText, filterFromText},
+    {idOf(pInput), "Input", -1, 1, 0, kSmooth, levelToText, levelFromText},
+    CHOICES(pLimiter, "Limiter", 2, 0),
+    {idOf(pFilter), "Filter", -1, 1, 0, kSmooth, filterToText, filterFromText},
     CHOICES(pPlace, "Filter Place", kPlaces, kPlaceFeedback),
-    {idOf(pFeedback), "Feedback", 0, 1.1, 0.53, kSmooth, partToText, partFromText},
+    {idOf(pFeedback), "Feedback", 0, 1.1, 0.48, kSmooth, partToText, partFromText},
     CHOICES(pFlip, "Flip L/R", 2, 1),
     CHOICES(pInvert, "Invert", 2, 0),
     {idOf(pOutput), "Output", -1, 1, 0, kSmooth, levelToText, levelFromText},
-    {idOf(pMix), "Mix", 0, 1, 0.37, kSmooth, partToText, partFromText},
+    {idOf(pMix), "Mix", 0, 1, 1, kSmooth, partToText, partFromText},
     CHOICES(pNotes, "Notes", kNoteModes, kNotesOff),
-    {idOf(pDuck), "Duck", 0, 1, 0.57, kSmooth, partToText, partFromText},
+    {idOf(pDuck), "Duck", 0, 1, 0.55, kSmooth, partToText, partFromText},
+    {idOf(pFall), "Fall", -1, 1, 0, kSmooth, fallToText, fallFromText},
+    {idOf(pSplice), "Splice", 0, 1, 0.433, kSmooth, spliceToText, spliceFromText},
+    {idOf(pSmooth), "Smooth", 0, 1, 0.9, kSmooth, partToText, partFromText},
+    {idOf(pBass), "Keep Bass", 0, 1, 0.574, kSmooth, bassToText, bassFromText},
+    CHOICES(pEcho, "Echo Time", kEchoes, 8),
+    CHOICES(pMemory, "Memory", 2, 1),
+    {idOf(pBits), "Bits", 1, kAllBits, kAllBits, kSteps, bitsToText, bitsFromText},
+    {idOf(pRate), "Rate", 0, 1, 1, kSmooth, rateToText, rateFromText},
+    {idOf(pMutate), "Mutate", 0, 1, 0.2, kSmooth, partToText, partFromText},
     TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT,
 };
 
 const uint32_t kInProgram[kProgramValues] = {pCore, pOp1,    pHigh1,    pLow1, pOp2,    pHigh2,  pLow2, pFreq,     pSync,     pCycle,
                                              pReverse, pInput, pLimiter, pFilter, pPlace, pFeedback, pFlip, pInvert, pOutput, pMix,
-                                             pText, pText + 1, pText + 2, pText + 3, pText + 4, pText + 5, pText + 6, pText + 7, pDuck};
+                                             pText, pText + 1, pText + 2, pText + 3, pText + 4, pText + 5, pText + 6, pText + 7, pDuck,
+                                             pFall, pSplice, pSmooth, pBass, pEcho, pMemory, pBits, pRate, pMutate};
+
+double before(int k) { return k == iBits ? kAllBits : k == iRate ? 1.0 : 0.0; }
 
 void textToValues(const char* text, double* eight)
 {
@@ -279,10 +380,11 @@ const char* choiceText(uint32_t param, int choice)
 }
 
 const RemotePage kPageTable[kPages] = {
-    {"CODE", {idOf(pOp1), idOf(pHigh1), idOf(pLow1), idOf(pOp2), idOf(pHigh2), idOf(pLow2), idOf(pCore), idOf(pProtect)}},
-    {"CLOCK", {idOf(pFreq), idOf(pSync), idOf(pCycle), idOf(pReverse), idOf(pProtect), idOf(pReset), idOf(pNotes), idOf(pProgram)}},
-    {"SIGNAL", {idOf(pInput), idOf(pFilter), idOf(pPlace), idOf(pFeedback), idOf(pOutput), idOf(pMix), idOf(pLimiter), idOf(pFlip)}},
-    {"BANK", {idOf(pProgram), idOf(pCore), idOf(pOp1), idOf(pOp2), idOf(pNotes), idOf(pMix), idOf(pInvert), idOf(pDuck)}},
+    {"PLAY", {idOf(pEcho), idOf(pFeedback), idOf(pFilter), idOf(pDuck), idOf(pCycle), idOf(pMutate), idOf(pFall), idOf(pMix)}},
+    {"SOUND", {idOf(pInput), idOf(pBits), idOf(pRate), idOf(pPlace), idOf(pBass), idOf(pSmooth), idOf(pSplice), idOf(pOutput)}},
+    {"CLOCK", {idOf(pSync), idOf(pCycle), idOf(pFreq), idOf(pReverse), idOf(pProtect), idOf(pReset), idOf(pNotes), idOf(pProgram)}},
+    {"BANK", {idOf(pProgram), idOf(pMemory), idOf(pLimiter), idOf(pFlip), idOf(pInvert), idOf(pEcho), idOf(pFeedback), idOf(pMix)}},
+    {"CODE", {idOf(pCore), idOf(pOp1), idOf(pHigh1), idOf(pLow1), idOf(pOp2), idOf(pHigh2), idOf(pLow2), idOf(pProtect)}},
 };
 
 } // namespace reencode

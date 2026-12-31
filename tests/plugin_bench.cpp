@@ -21,7 +21,8 @@ namespace
 {
 using namespace reencode;
 
-const char* const kOther[] = {"worst",        "worst-bit",    "worst-seq",  "worst-tap",    "worst-rng",     "worst-pit",    "worst-vox",     "worst-usr",
+const char* const kOther[] = {"worst",        "worst-bit",    "worst-seq",  "worst-tap",    "worst-rng",     "worst-pit",    "worst-vox",     "worst-usr",    "worst-cut",
+                              "worst-clear",
                               "bounce",       "worst-turned", "programs",   "program-keys", "resets",        "wake",         "asleep",        "asleep-turned",
                               "paint-full-0", "paint-full-1", "paint-full-2", "paint-full-3", "paint-full-4", "paint-moving-0", "paint-moving-1", "paint-moving-2",
                               "paint-moving-3", "paint-moving-4"};
@@ -110,17 +111,18 @@ void block(bool measured, bool silent = false)
         }
 }
 
-// The most the panel can ask for: both instructions busy, the fastest clock, everything on.
+// The most the panel can ask for: both instructions busy, the fastest clock, everything on. Whichever program is there.
 void worst(int core = kCpu)
 {
-    const std::pair<Param, double> all[] = {{pOp1, kOsc}, {pHigh1, 0x90}, {pLow1, 0xa0}, {pOp2, kSub}, {pHigh2, 0xb4}, {pLow2, 0xa8}, {pFreq, 1.0}, {pSync, 0},
+    const std::pair<Param, double> all[] = {{pCore, kCpu}, {pMemory, 0}, {pBits, 5}, {pRate, 0.4}, {pMutate, 0}, {pEcho, 0}, {pReverse, 0}, {pDuck, 0.5}, {pSmooth, 0.9}, {pBass, 0.6}, {pFall, 0.5}, {pSplice, 0.5},
+                                            {pOp1, kOsc}, {pHigh1, 0x90}, {pLow1, 0xa0}, {pOp2, kSub}, {pHigh2, 0xb4}, {pLow2, 0xa8}, {pFreq, 1.0}, {pSync, 0},
                                             {pLimiter, 1}, {pFilter, -0.3}, {pPlace, kPlaceFeedback}, {pFeedback, 0.9}, {pInput, 0.3}, {pMix, 0.5}};
     for (const auto& a : all)
         set(a.first, a.second);
     static constexpr struct
     {
         int one, two, word;
-    } kMost[kCores] = {{kOsc, kSub, 0}, {3, 3, 0x4567}, {4, 4, 0x5724}, {4, 4, 0xffff}, {4, 2, 0x90a0}, {3, 3, 0x0cf4}, {3, 4, 0x1839}, {4, 4, 0x90a0}};
+    } kMost[kCores] = {{kOsc, kSub, 0}, {3, 3, 0x4567}, {4, 4, 0x5724}, {4, 4, 0xffff}, {4, 2, 0x90a0}, {3, 3, 0x0cf4}, {3, 4, 0x1839}, {4, 4, 0x90a0}, {4, 3, 0xff0c}};
     if (core != kCpu)
     {
         const auto& m = kMost[core];
@@ -165,7 +167,13 @@ int main(int argc, char** argv)
     }
     else if (preset || (scene.rfind("worst", 0) == 0 && scene != "worst-turned"))
     {
-        static const char* const kOf[kCores] = {"worst", "worst-bit", "worst-seq", "worst-tap", "worst-rng", "worst-pit", "worst-vox", "worst-usr"};
+        if (scene == "worst-clear") // CUT again, with the clear memory and all that takes from it
+        {
+            worst(kCut);
+            set(pMemory, 1);
+            set(pMutate, 0.5);
+        }
+        static const char* const kOf[kCores] = {"worst", "worst-bit", "worst-seq", "worst-tap", "worst-rng", "worst-pit", "worst-vox", "worst-usr", "worst-cut"};
         for (int core = 0; core < kCores; ++core)
             if (scene == kOf[core])
             {

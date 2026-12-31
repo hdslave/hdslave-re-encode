@@ -21,6 +21,9 @@ int opOf(int core, int slot, const char* name); // -1: none is called that
 const char* digitName(int core, int digit);
 // What this instruction does now, of the values of a program (kInProgram) and the clock's speed in Hz.
 void comment(const double* program, int slot, double clock, char* out, size_t size);
+
+// How long the cycle is after `halves` halves: a note, or a time when the clock is free.
+void partOfCycle(int sync, int cycle, double clock, int halves, char* out, size_t size);
 // A name for a program from its instructions: "and:2000 sub:c0c8".
 void codeName(const double* program, char* out, size_t size);
 

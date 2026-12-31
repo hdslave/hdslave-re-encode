@@ -207,6 +207,44 @@ struct Limiter
     }
 };
 
+// Fewer bits, and a sound that is taken less often than it comes. Between two moments the last one is held; the frame in
+// which it changes gets its share of both.
+struct Crush
+{
+    alignas(16) float s[4] = {}; // the last frame, and what is held
+    float steps = 0.0f, one = 0.0f; // of one bit, 0: all of them
+    float perFrame = 0.0f, frames = 0.0f, at = 0.0f; // moments, 0: every frame
+    bool on() const { return steps != 0.0f || perFrame != 0.0f; }
+    // [each 16 frames] bits: 16 for all of them. moments: in each frame, 0 for all.
+    void set(int bits, float moments)
+    {
+        steps = bits >= 16 ? 0.0f : static_cast<float>(static_cast<int32_t>(1 << (bits - 1)));
+        one = steps != 0.0f ? 1.0f / steps : 0.0f;
+        moments = moments >= 1.0f ? 0.0f : moments;
+        if (moments != perFrame)
+        {
+            perFrame = moments;
+            frames = moments > 0.0f ? 1.0f / moments : 0.0f;
+        }
+    }
+    REENCODE_INLINE Pair whole(Pair x) const { return steps != 0.0f ? times(nearest(times(x, steps)), one) : x; }
+    REENCODE_INLINE Pair run(Pair x)
+    {
+        if (perFrame == 0.0f)
+            return whole(x);
+        const Pair last = pairOf(s), held = pairOf(s + 2);
+        ::reencode::keep(s, x);
+        at += perFrame;
+        if (at < 1.0f)
+            return held;
+        at -= 1.0f;
+        const float since = least(at * frames, 1.0f); // of this frame
+        const Pair now = whole(plusTimes(x, minus(last, x), since));
+        ::reencode::keep(s + 2, now);
+        return plusTimes(held, minus(now, held), since);
+    }
+};
+
 // Two poles without a peak: low-pass, high-pass, or nothing.
 struct Filter
 {
@@ -226,6 +264,13 @@ struct Filter
         }
     };
     void clear() { s[0] = s[1] = s[2] = s[3] = 0.0f; }
+    // The same filter with the sound that another one holds.
+    Filter with(const Filter& other) const
+    {
+        Filter f = *this;
+        std::memcpy(f.s, other.s, sizeof f.s);
+        return f;
+    }
     void set(float hertz, bool high, float rate)
     {
         constexpr float k = 1.41421356f;
@@ -238,6 +283,37 @@ struct Filter
         m2 = high ? -1.0f : 1.0f;
     }
     REENCODE_INLINE Now now() const { return {pairOf(s), pairOf(s + 2), both(a1), both(a2), both(a3), both(m0), both(m1), both(m2)}; }
+    REENCODE_INLINE void keep(const Now& n) { store(s, four(n.one, n.two)); }
+};
+
+// Low and high at 12 dB an octave. The high part is turned over: then both together are as loud as the sound everywhere.
+struct Split
+{
+    float a1 = 1.0f, a2 = 0.0f, a3 = 0.0f;
+    alignas(16) float s[4] = {};
+    struct Now
+    {
+        Pair one, two;
+        const Pair a1, a2, a3;
+        REENCODE_INLINE Pair run(Pair x, Pair& high)
+        {
+            const Pair v3 = minus(x, two);
+            const Pair v1 = plusTimes(times(one, a1), v3, a2), v2 = plusTimes(plusTimes(two, one, a2), v3, a3);
+            one = minus(plus(v1, v1), one);
+            two = minus(plus(v2, v2), two);
+            high = minus(plus(plus(v1, v1), v2), x);
+            return v2;
+        }
+    };
+    void clear() { s[0] = s[1] = s[2] = s[3] = 0.0f; }
+    void set(float hertz, float rate)
+    {
+        const float g = tangent(3.14159265f * least(hertz / rate, 0.47f));
+        a1 = 1.0f / (1.0f + g * (g + 2.0f));
+        a2 = g * a1;
+        a3 = g * a2;
+    }
+    REENCODE_INLINE Now now() const { return {pairOf(s), pairOf(s + 2), both(a1), both(a2), both(a3)}; }
     REENCODE_INLINE void keep(const Now& n) { store(s, four(n.one, n.two)); }
 };
 

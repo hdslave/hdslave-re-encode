@@ -6,6 +6,7 @@
 //   re-encode-plugin-test re-encode.clap --anything N     N rounds of random steps, for longer than the test takes
 //   re-encode-plugin-test re-encode.clap --shots FOLDER   pictures of the panel as PNG files
 //   re-encode-plugin-test re-encode.clap --render FOLDER  the programs on a four-bar techno loop, as WAV files
+//   re-encode-plugin-test re-encode.clap --keep FOLDER    what "kept programs" compares with: only for a new version's own files
 #include "host.h"
 #include "demo.h"
 #include <array>
@@ -44,8 +45,49 @@ void hangs(int)
 }
 
 // Where things are on the panel.
-enum { kCodeTab, kClockTab, kSignalTab, kBankTab, kTtyTab };
-void openPage(Plugin& p, int page) { tap(p, page * 156 + 78, 268); }
+enum { kCodeTab, kClockTab, kSignalTab, kBankTab, kTtyTab, kPlayTab };
+void openPage(Plugin& p, int page)
+{
+    static const int kAt[] = {663, 390, 234, 546, 741, 78};
+    if (page == kTtyTab) // the other half of CODE, once that is open
+        tap(p, kAt[kCodeTab], 268);
+    tap(p, kAt[page], 268);
+}
+// The panel's pages as their encoders know them
+int encodersOf(int page)
+{
+    static const int kPage[] = {4, 2, 1, 3, 4, 0};
+    return kPage[page];
+}
+// SOUND: twelve boxes that a finger drags to the side, and the keys below them
+enum { kEchoBox, kFeedbackBox, kToneBox, kBitsBox, kRateBox, kDuckBox, kDriveBox, kBassBox, kSmoothBox, kSpliceBox, kLimitBox, kOutputBox };
+void dragBox(Plugin& p, int box, int by)
+{
+    const int x = box % 6 * 130 + 65, y = 90 + box / 6 * 53;
+    p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, x, y);
+    p.screen->touch(p.p, SIXTEEN_TOUCH_UP, x + by, y);
+}
+enum { kMemoryKey, kFlipKey, kInvertKey, kToneOffKey, kOnInputKey, kOnEchoKey, kOnOutKey };
+void wayKey(Plugin& p, int key) { tap(p, key * 780 / 7 + 55, 186); }
+void openPanel(Plugin& p) // on CODE, where most of the keys are that these tests press
+{
+    p.screen->on_open(p.p, kW, kH);
+    openPage(p, kCodeTab);
+}
+// The rows of PLAY: what repeats, what trades places, how it moves and when. The fifth is the column beside them.
+enum { kRepeatRow, kSwapRow, kMoveRow, kWhenRow };
+void playKey(Plugin& p, int row, int i) { tap(p, row == kWhenRow ? 122 + i * 60 : 94 + (2 * i + 1) * 552 / (row < kMoveRow ? 14 : 16), 116 + row * 36); }
+enum { kOddKey = 6, kBackwardsKey = 6 }; // behind the parts of the first row and of the second
+void dragAmount(Plugin& p, int which, int by) // MUTATE and FALL, beside when
+{
+    const int x = 455 + which * 126, y = 116 + kWhenRow * 36;
+    p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, x, y);
+    p.screen->touch(p.p, SIXTEEN_TOUCH_MOVE, x + by / 2, y);
+    p.screen->touch(p.p, SIXTEEN_TOUCH_UP, x + by, y);
+}
+enum { kHoldKey, kBendKey, kDiceKey, kBackKey };
+void sideKey(Plugin& p, int key) { tap(p, 716, 116 + key * 36); }
+void stepKey(Plugin& p, int step) { tap(p, 51 + step * 96, 62); }
 enum { kCoreKey, kProtectKey, kReverseKey, kResetKey, kBounceKey, kUndoKey };
 void barKey(Plugin& p, int key) { tap(p, key * 130 + 65, 222); } // of the first three tabs
 enum { kCopyKey, kPasteKey, kRandomKey, kBitsKey, kClearKey, kUndoKeyOfBank, kRedoKey, kFilesKey };
@@ -108,9 +150,28 @@ bool near(double a, double b, double by = 1e-9) { return std::fabs(a - b) <= by;
 std::string text(double v) { return std::to_string(v); }
 
 const char* const kInPrograms[] = {"Core", "Operator 1", "1 High", "1 Low", "Operator 2", "2 High", "2 Low", "Freq", "Sync", "Cycle", "Reverse",
-                                   "Input", "Limiter", "Filter", "Filter Place", "Feedback", "Flip L/R", "Invert", "Output", "Mix", "Duck"};
+                                   "Input", "Limiter", "Filter", "Filter Place", "Feedback", "Flip L/R", "Invert", "Output", "Mix", "Duck", "Fall", "Splice", "Smooth", "Keep Bass", "Echo Time",
+                                   "Memory", "Bits", "Rate", "Mutate"};
 // Places in that list, and in the programs of a state
-constexpr size_t kOneHigh = 2, kTwoHigh = 5, kBack = 15, kShared = std::size(kInPrograms), kStored = kShared - 1 + 8; // 8 for the formula
+constexpr size_t kOneHigh = 2, kTwoHigh = 5, kBack = 15, kShared = std::size(kInPrograms), kLater = 10, kStored = kShared - kLater + 8; // 8 for the formula. What a later version added is at the end
+constexpr double kNothing[kLater] = {0, 0, 0, 0, 0, 0, 0, 16, 1, 0}; // what those are in an older program: all of the bits, all of the rate
+// A track that was made with version 0.1.0 and never touched: its thirty programs have no cuts, and nothing on top of what
+// their instructions do.
+const std::vector<uint8_t>& oldTrack()
+{
+    static const std::vector<uint8_t> bytes = [] {
+        std::vector<uint8_t> b;
+        if (FILE* f = std::fopen(REENCODE_TEST_DATA "/0.1.0.state", "rb"))
+        {
+            b.resize(16384);
+            b.resize(std::fread(b.data(), 1, b.size(), f));
+            std::fclose(f);
+        }
+        return b;
+    }();
+    return bytes;
+}
+void makeOld(Plugin& p) { check(p.load(oldTrack()), "a track of version 0.1.0 loads"); }
 std::vector<double> sound(const Plugin& p)
 {
     std::vector<double> v;
@@ -150,7 +211,7 @@ void testDescription()
 {
     Plugin p;
     const uint32_t n = p.params->count(p.p);
-    check(n == 25 && p.id("Notes") == 24 && p.id("Duck") == 25, "Duck follows the original 24 parameters");
+    check(n == 34 && p.id("Notes") == 24 && p.id("Duck") == 25 && p.id("Fall") == 26 && p.id("Echo Time") == 30 && p.id("Mutate") == 34, "new parameters follow the ones of older versions");
     std::set<clap_id> ids;
     for (uint32_t i = 0; i < n; ++i)
     {
@@ -359,7 +420,7 @@ void testProgramChanges(const std::vector<PresetName>& list)
     p.run(64, {}, {setParam(0, p.id("Program"), 20)});
     for (int i = 0; i < 8; ++i)
         p.run(64, {});
-    check(near(told(p, "Freq"), p.value("Freq")) && near(told(p, "Input"), p.value("Input")), "refused events come again");
+    check(near(told(p, "Filter"), p.value("Filter")) && near(told(p, "Input"), p.value("Input")) && near(told(p, "Keep Bass"), p.value("Keep Bass")), "refused events come again");
     // The host's own value is newer than what waits to be told.
     p.out.clear();
     p.refuse = 2;
@@ -375,8 +436,9 @@ void testState()
     a.activate();
     a.set("Program", 5);
     a.run(44100, music);
+    a.set("Memory", 0);
     const std::vector<uint8_t> plain = a.save();
-    check(plain.size() < 8000, "small without a recording: " + std::to_string(plain.size()));
+    check(plain.size() < 10500, "small without a recording: " + std::to_string(plain.size()));
     a.set("Write Protect", 1.0);
     a.set("Sync", 0);
     a.set("Operator 2", 0);
@@ -384,7 +446,7 @@ void testState()
     a.run(44100, music);
     const std::vector<uint8_t> saved = a.save();
     std::printf("    a state takes %zu bytes, with a protected memory %zu\n", plain.size(), saved.size());
-    check(saved.size() > 196608 && saved.size() < 196608 + 8000, "a protected memory is saved");
+    check(saved.size() > 196608 && saved.size() < 196608 + 10500, "a protected memory is saved");
 
     Plugin b; // loaded before it is active, as a host does
     check(b.load(saved) && b.save() == saved, "saves the same before it plays");
@@ -498,6 +560,8 @@ struct Saved
     std::vector<std::vector<double>> programs, formulas;
     std::vector<std::string> names;
     std::vector<uint8_t> memory;
+    int kind = 0; // of that memory: 1 has 12 bits, 2 is the clear one
+    uint32_t phase = 0;
 };
 Saved opened(const Plugin& p, const std::vector<uint8_t>& state)
 {
@@ -523,12 +587,22 @@ Saved opened(const Plugin& p, const std::vector<uint8_t>& state)
         s.names.emplace_back(reinterpret_cast<const char*>(&state[bank + i * kEach]));
         s.formulas.emplace_back();
         for (size_t k = 0; k < kStored; ++k)
-            (k < kShared - 1 ? s.programs : s.formulas).back().push_back(number(bank + i * kEach + 20 + 8 * k));
+            (k < kShared - kLater ? s.programs : s.formulas).back().push_back(number(bank + i * kEach + 20 + 8 * k));
     }
-    const auto after = state.size() - 30 * 8;
+    const auto after = state.size() - 30 * kLater * 8;
     for (size_t i = 0; i < 30; ++i)
-        s.programs[i].push_back(number(after + i * 8));
-    s.memory.assign(state.begin() + static_cast<long>(bank + 30 * kEach + 1), state.begin() + static_cast<long>(after));
+        for (size_t k = 0; k < kLater; ++k)
+            s.programs[i].push_back(number(after + (i * kLater + k) * 8));
+    const size_t held = bank + 30 * kEach;
+    s.kind = state[held];
+    uint32_t frames = 0;
+    if (s.kind == 2)
+    {
+        std::memcpy(&frames, &state[held + 1], 4);
+        std::memcpy(&s.phase, &state[held + 5], 4);
+    }
+    s.memory.assign(state.begin() + static_cast<long>(held + (s.kind == 2 ? 9 : 1)), state.begin() + static_cast<long>(after));
+    check(s.memory.size() == (s.kind == 0 ? 0 : s.kind == 1 ? 196608 : frames * size_t(4)), "a memory in a state has its size");
     return s;
 }
 std::vector<std::vector<double>> factoryPrograms()
@@ -567,7 +641,7 @@ void testHandover()
             p.activate();
             p.run(640, music);
         }
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         const auto pass = [&] {
             if (how == kRuns)
                 p.run(64, music);
@@ -768,7 +842,8 @@ void testHandover()
         {
             Plugin p;
             p.activate();
-            p.screen->on_open(p.p, kW, kH);
+            openPanel(p);
+            p.set("Memory", 0); // the one whose sample rate is the clock
             p.set("Sync", 2);
             p.set("Cycle", 6 - i);
             p.run(6400, music);
@@ -799,7 +874,7 @@ void testHandover()
         check(p.host.flushes > 0, "which asks for another flush");
         p.flush();
         check(told(p, "Mix") == factory[20][19] || factory[20][19] == factory[0][19], "with the reports");
-        check(near(told(p, "Freq"), factory[20][7]), "all of them");
+        check(near(told(p, "Input"), factory[20][11]), "all of them");
         p.host.forget();
         p.p->on_main_thread(p.p);
         check(p.host.flushes == 0, "and then no more");
@@ -808,7 +883,7 @@ void testHandover()
         // An open page on a silent track follows the host's knobs.
         Plugin p;
         p.activate();
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         Picture pic;
         auto s = pic.surface();
         sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
@@ -927,7 +1002,10 @@ struct Mirror
 // Two things within one block, where one overtakes the other.
 void testCrossings()
 {
-    const auto factory = factoryPrograms();
+    Plugin first;
+    makeOld(first);
+    const Saved whole = opened(first, first.save());
+    const auto& factory = whole.programs;
     // The panel edits program 3 while a block runs that then takes program 9. The edit belongs to program 3.
     struct Edit
     {
@@ -960,8 +1038,9 @@ void testCrossings()
             const std::string name = std::string(e.name) + (late ? " after a program: " : " before a program: ");
             Plugin p;
             p.activate();
+            makeOld(p);
             p.run(640, music);
-            p.screen->on_open(p.p, kW, kH);
+            openPanel(p);
             p.set("Program", 20);
             press(kCopyKey)(p); // for PASTE
             p.set("Program", 3);
@@ -999,16 +1078,16 @@ void testCrossings()
             p.run(64, music);
             s = opened(p, p.save());
             check(s.programs == factory, name + "UNDO brings all of it back");
-            Plugin fresh;
-            check(s.names == opened(fresh, fresh.save()).names, name + "and the name");
+            check(s.names == whole.names, name + "and the name");
             p.screen->on_close(p.p);
         }
     {
         // A finger that goes on while another program comes: it turned a value of the one before, so its drag is over.
         Plugin p;
         p.activate();
+        makeOld(p);
         p.run(640, music);
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         p.set("Program", 3);
         openPage(p, 0);
         p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 100, 80);
@@ -1039,9 +1118,10 @@ void testCrossings()
         {
             Plugin p;
             p.activate();
+            makeOld(p);
             p.set("Program", program);
             p.run(64, music);
-            p.screen->on_open(p.p, kW, kH);
+            openPanel(p);
             std::vector<double> cleared, last;
             for (int i = 0; i < 120; ++i)
             {
@@ -1072,6 +1152,7 @@ void testCrossings()
         // An edit for the program that has gone is no value to record: it would be played back into another one.
         Plugin p;
         p.activate();
+        makeOld(p);
         for (const int program : {9, 3})
         {
             p.set("Program", program);
@@ -1079,7 +1160,7 @@ void testCrossings()
                 p.set(name, 0x35);
         }
         p.run(640, music);
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         openPage(p, 0);
         Mirror host(p);
         p.amid = [&] { bitCell(p, 1, 0), bitCell(p, 0, 0); };
@@ -1098,6 +1179,7 @@ void testCrossings()
         // The host's value is newer than a report that waits.
         Plugin p;
         p.activate();
+        makeOld(p);
         p.run(640, music);
         Mirror host(p);
         host.block({setParam(10, p.id("Program"), 12)});
@@ -1113,8 +1195,9 @@ void testCrossings()
             const std::string name = std::string(kind ? "a preset" : "a state") + " amid a block with " + (what == 0 ? "reports: " : what == 1 ? "edits: " : "an event: ");
             Plugin p;
             p.activate();
+            makeOld(p);
             p.run(640, music);
-            p.screen->on_open(p.p, kW, kH);
+            openPanel(p);
             Mirror host(p);
             if (what == 0)
                 host.block({setParam(10, p.id("Program"), 12)});
@@ -1139,6 +1222,7 @@ void testCrossings()
         // A preset leaves alone what the block that runs still does to the other programs.
         Plugin p;
         p.activate();
+        makeOld(p);
         p.run(640, music);
         p.set("Program", 3);
         p.run(64, music);
@@ -1149,21 +1233,22 @@ void testCrossings()
         check(near(s.programs[3][kBack], 0.123), "keeps the last edit of the program that sounded");
         check(near(s.programs[9][kBack], 0.234), "and of one that came and went");
         const int howl = s.program;
-        check(howl != 3 && howl != 9 && howl != 10 && s.sounding == factory[static_cast<size_t>(howl)], "and is what sounds");
+        check(howl != 3 && howl != 9 && howl != 10 && s.sounding == factoryPrograms()[static_cast<size_t>(howl)], "and is what sounds");
         // One after another, and after a project, they come in their order.
         check(p.load(project) && p.preset("howl") && p.preset("worn-reel") && p.preset("howl"), "loads and presets");
         const auto early = p.save();
         p.run(64, music);
         s = opened(p, p.save());
-        check(p.save() == early && s.program == howl && s.sounding == factory[static_cast<size_t>(howl)] && near(s.programs[12][kBack], 0.91),
+        check(p.save() == early && s.program == howl && s.sounding == factoryPrograms()[static_cast<size_t>(howl)] && near(s.programs[12][kBack], 0.91),
               "come one after the other");
     }
     {
         // An edit older than a load is gone with what it changed, in a save before the next block as well.
         Plugin p;
         p.activate();
+        makeOld(p);
         p.run(640, music);
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         openPage(p, 0);
         bitCell(p, 1, 0);
         choose(p, 7);
@@ -1184,6 +1269,7 @@ void testCrossings()
         // Reports go out before the plug-in sleeps, and a host that stops it is asked to fetch them.
         Plugin p;
         p.activate();
+        makeOld(p);
         check(p.run(44100, {}).asleep, "sleeps");
         const auto untold = [&](int from, int to) { // values that the other program has and nobody reported
             int n = 0;
@@ -1203,8 +1289,9 @@ void testCrossings()
         check(untold(12, 20) == 0, "which brings them, but for " + std::to_string(untold(12, 20)));
         // The same for an edit that no block has taken.
         p.activate();
+        makeOld(p);
         p.run(64, music);
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         openPage(p, 0);
         bitCell(p, 1, 0);
         p.host.forget();
@@ -1220,7 +1307,8 @@ void testCrossings()
         // The clock in the line at the top is the one that its knob shows, to the same digit.
         Plugin p;
         p.activate();
-        p.screen->on_open(p.p, kW, kH);
+        makeOld(p);
+        openPanel(p);
         p.set("Sync", 0);
         openPage(p, 1);
         const auto top = [&](double hz) {
@@ -1254,7 +1342,8 @@ void testCrossings()
             {
                 Plugin p;
                 p.activate();
-                p.screen->on_open(p.p, kW, kH);
+                makeOld(p);
+                openPanel(p);
                 const std::vector<std::pair<const char*, double>> sets =
                     way == 2 ? std::vector<std::pair<const char*, double>>{{"Sync", 0}, {"Freq", 0.25}} : std::vector<std::pair<const char*, double>>{{"Sync", 2}, {"Cycle", 6}};
                 const auto set = [&] {
@@ -1288,6 +1377,7 @@ void testCrossings()
         Plugin p;
         p.playing = false;
         p.activate();
+        makeOld(p);
         p.run(88200, music);
         p.run(64, {}, {setParam(0, p.id("Reset"), 1), setParam(0, p.id("Write Protect"), 1)});
         const auto memory = opened(p, p.save()).memory;
@@ -1302,11 +1392,12 @@ void testCrossings()
         Plugin p;
         p.playing = false;
         p.activate();
+        makeOld(p);
         p.set("Feedback", 0.0);
         p.run(88200, music);
         if (asleep)
             check(p.run(44100 * 60, {}).asleep, "sleeps");
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         openPage(p, 1);
         barKey(p, kResetKey);
         barKey(p, kProtectKey);
@@ -1321,6 +1412,7 @@ void testCrossings()
         // A memory protected in its sleep by an event is one that nobody writes to, so that no save has to wait.
         Plugin p;
         p.activate();
+        makeOld(p);
         check(p.run(44100, {}).asleep, "sleeps");
         double least[2] = {1.0e9, 1.0e9};
         for (int i = 0; i < 12; ++i)
@@ -1343,6 +1435,7 @@ void testCrossings()
         // Every load brings a memory of a quarter of a megabyte. The old ones go.
         Plugin p;
         p.activate();
+        makeOld(p);
         p.set("Write Protect", 1);
         p.run(64, {});
         const auto state = p.save();
@@ -1355,7 +1448,7 @@ void testCrossings()
             return static_cast<double>(r.ru_maxrss) / 1024.0;
 #endif
         };
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         const auto loads = [&](int n, bool more = false) {
             for (int i = 0; i < n; ++i)
             {
@@ -1378,7 +1471,7 @@ void testCrossings()
 
 // Everything a host and a finger can do, at random. A save has to hold what the sound will take over, and in the end the
 // host's picture of the values has to be right and no gesture open.
-void testAnything(int rounds)
+void testAnything(int rounds, uint32_t seed = 41)
 {
     std::vector<std::vector<uint8_t>> projects;
     for (int k = 0; k < 6; ++k)
@@ -1402,7 +1495,7 @@ void testAnything(int rounds)
         projects.push_back(a.save());
     }
     const std::vector<PresetName> list = presetList();
-    Rng rng{41};
+    Rng rng{seed};
     int early = 0, values = 0, host = 0, gestures = 0;
     std::string first;
     for (int round = 0; round < rounds; ++round)
@@ -1426,7 +1519,7 @@ void testAnything(int rounds)
                     mirror.seen[e.param.param_id] = e.param.value;
             p.out.clear();
         };
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         for (int i = 0; i < 60; ++i)
         {
             const int step = rng.below(13);
@@ -1493,7 +1586,13 @@ void testAnything(int rounds)
             heard();
             p.refuse = refuse;
             if (p.save() != before)
-                fault(early, "a save differs after a flush");
+            {
+                const auto after = p.save();
+                size_t at = 0;
+                while (at < std::min(after.size(), before.size()) && after[at] == before[at])
+                    ++at;
+                fault(early, ("a save differs after a flush, " + std::to_string(before.size()) + " and " + std::to_string(after.size()) + " bytes, from " + std::to_string(at) + " on").c_str());
+            }
             const Saved s = opened(p, before);
             std::vector<double> now;
             for (const auto& [id, v] : mirror.seen)
@@ -1601,6 +1700,7 @@ void testNotes()
     {
         Plugin p;
         p.activate();
+        makeOld(p);
         p.set("Notes", 1); // BITS
         p.run(640, music, {on(10, 60, 1), off(20, 60, 1)});
         check(p.value("1 High") == 0x80, "the lowest pad flips the first bit of the first card");
@@ -1617,7 +1717,7 @@ void testNotes()
         p.activate();
         p.set("Notes", 3); // PROGRAM
         p.run(640, music, {on(10, 72, 1), off(20, 72, 1)});
-        check(p.value("Program") == 12.0 && told(p, "Program") == 12.0 && p.value("Operator 1") == 1.0, "a key takes a program");
+        check(p.value("Program") == 12.0 && told(p, "Program") == 12.0 && sound(p) == factoryPrograms()[12], "a key takes a program");
         p.run(640, music, {on(10, 60, 1)});
         check(p.value("Program") == 0.0, "and the lowest pad the first one");
         p.run(640, music, {on(10, 59, 1)});
@@ -1628,7 +1728,8 @@ void testNotes()
         Plugin p;
         p.playing = false;
         p.activate();
-        p.preset("six-kilohertz");
+        makeOld(p);
+        p.set("Program", 20);
         p.set("Freq", 0.5);
         p.set("Input", 0);
         p.run(88200, sine);
@@ -1683,7 +1784,8 @@ void testNotes()
         Plugin p;
         p.playing = false;
         p.activate();
-        p.preset("six-kilohertz");
+        makeOld(p);
+        p.set("Program", 20);
         p.set("Freq", 0.5);
         p.set("Reset", 1);
         p.run(65536, music);
@@ -1814,6 +1916,7 @@ void testSleep()
     // A host that wants pauses to be asked for: the echo of a loud sound in a long memory still comes.
     Plugin e;
     e.activate();
+    makeOld(e);
     e.set("Cycle", 0); // 16 s, so the echo is 8 s late on both sides
     e.set("2 Low", 0xf0);
     e.set("Feedback", 0.9);
@@ -1834,6 +1937,7 @@ void testDuck()
     const auto play = [&](double duck, double mix, std::vector<int> blocks) {
         Plugin p;
         p.playing = false;
+        makeOld(p);
         p.set("Sync", 0);
         p.set("Operator 2", 0);
         p.set("Limiter", 0);
@@ -1862,12 +1966,12 @@ void testDuck()
 
     Plugin p;
     p.activate();
-    p.screen->on_open(p.p, kW, kH);
+    makeOld(p);
+    openPanel(p);
     const auto settle = [&] { p.run(256, music); };
     openPage(p, kSignalTab);
     const double depth = p.value("Duck");
-    p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 690, 171);
-    p.screen->touch(p.p, SIXTEEN_TOUCH_UP, 756, 171);
+    dragBox(p, kDuckBox, 66);
     settle();
     check(p.value("Duck") > depth + 0.1, "signal page adjusts the return");
     barKey(p, kUndoKey);
@@ -1900,8 +2004,8 @@ void testDuck()
     const auto current = p.save();
     const auto recorded = opened(p, current).memory;
     auto old = current;
-    old.resize(old.size() - 30 * 8);
-    old.erase(old.begin() + 3 + 24 * 12, old.begin() + 3 + 25 * 12);
+    old.resize(old.size() - 30 * kLater * 8);
+    old.erase(old.begin() + 3 + 24 * 12, old.begin() + 3 + 34 * 12);
     old[1] = 24;
     old[3 + 24 * 12] = 1;
     Plugin q;
@@ -1909,7 +2013,7 @@ void testDuck()
     const auto migrated = opened(q, q.save());
     check(migrated.memory == recorded && recorded.size() == 196608, "the old recording stays in place");
     check(q.value("Duck") == 0 && std::all_of(migrated.programs.begin(), migrated.programs.end(),
-          [](const auto& program) { return program.back() == 0.0; }), "no ducking in any old program");
+          [](const auto& program) { return std::equal(program.end() - kLater, program.end(), kNothing); }), "no ducking in any old program, and nothing else that is new");
     check(q.load(current) && q.save() == current, "the new bank round trips");
     q.set("Program", 0);
     check(near(q.value("Duck"), 0.73), "each program recalls its depth");
@@ -1920,7 +2024,8 @@ void testStrip()
 {
     Plugin bits;
     bits.activate();
-    bits.screen->on_open(bits.p, kW, kH);
+    makeOld(bits);
+    openPanel(bits);
     const auto touch = [&](int phase, int x) {
         bits.screen->touch(bits.p, phase, x, 87);
         bits.run(64, music);
@@ -1957,7 +2062,7 @@ void testStrip()
         Plugin p;
         check(p.load(saved), "load a protected rhythm");
         p.activate();
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         p.run(1003, {}, {}, blocks);
         if (bend)
             p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 150, 40); // half
@@ -1998,7 +2103,7 @@ void testPanel()
     Picture part, whole;
     sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
     auto sp = part.surface(), sw = whole.surface();
-    p.screen->on_open(p.p, kW, kH);
+    openPanel(p);
     check(p.host.suggested >= 0, "opening shows the page's encoders");
     p.screen->render(p.p, &sp, true, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
     // Whatever changes, painting only that gives the picture that painting everything gives.
@@ -2013,11 +2118,11 @@ void testPanel()
         case 0:
         {
             clap_param_info_t info{};
-            p.params->get_info(p.p, static_cast<uint32_t>(rng.below(25)), &info);
+            p.params->get_info(p.p, static_cast<uint32_t>(rng.below(static_cast<int>(p.params->count(p.p)))), &info);
             p.set(info.name, info.min_value + (info.max_value - info.min_value) * rng.below(1001) / 1000.0);
             break;
         }
-        case 1: openPage(p, rng.below(5)); break;
+        case 1: openPage(p, rng.below(6)); break;
         case 2:
             p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, x, y);
             for (int k = 0; k < 4; ++k)
@@ -2075,7 +2180,8 @@ void testPanel()
     // One of each
     Plugin q;
     q.activate();
-    q.screen->on_open(q.p, kW, kH);
+    makeOld(q);
+    openPanel(q);
     const auto settle = [&] { q.run(256, {}); };
     openPage(q, 0);
     tap(q, 40, 80);
@@ -2091,7 +2197,7 @@ void testPanel()
     check(q.value("2 High") == 0x70 && told(q, "2 High") == 0x70, "or closes it, and the host hears of it");
     openPage(q, 1);
     settle();
-    check(q.host.suggested == 1, "a tab brings its encoders");
+    check(q.host.suggested == encodersOf(kClockTab), "a tab brings its encoders");
     tap(q, 150, 88);
     settle();
     check(q.value("Sync") == 0.0, "a free clock");
@@ -2104,25 +2210,25 @@ void testPanel()
     settle();
     check(q.value("Write Protect") == 1.0, "protected");
     openPage(q, 2);
-    tap(q, 500, 96);
+    wayKey(q, kOnOutKey);
     settle();
     check(q.value("Filter Place") == 3.0, "the filter goes to the output");
-    tap(q, 500, 96);
+    wayKey(q, kToneOffKey);
     settle();
     check(q.value("Filter Place") == 0.0, "and out again");
-    const double mix = q.value("Mix");
+    const double duck = q.value("Duck");
     q.screen->touch(q.p, SIXTEEN_TOUCH_DOWN, 700, 96);
     q.screen->touch(q.p, SIXTEEN_TOUCH_MOVE, 730, 96);
     q.screen->touch(q.p, SIXTEEN_TOUCH_MOVE, 770, 96);
     settle();
     q.screen->on_close(q.p); // under the finger
     settle();
-    check(q.value("Mix") > mix + 0.1 && q.open[q.id("Mix")] == 0, "a drag turns a knob, and ends with the page");
+    check(q.value("Duck") > duck + 0.1 && q.open[q.id("Duck")] == 0, "a drag turns a knob, and ends with the page");
     // Another program comes under the finger: the drag ends, and the program keeps its own value.
     {
         Plugin d;
         d.activate();
-        d.screen->on_open(d.p, kW, kH);
+        openPanel(d);
         openPage(d, 2);
         for (const bool moving : {false, true})
         {
@@ -2193,7 +2299,7 @@ void testPanel()
         d.screen->on_close(d.p);
     }
     // Undo, redo, copy, paste, clear and random
-    q.screen->on_open(q.p, kW, kH);
+    openPanel(q);
     openPage(q, kBankTab);
     const auto press = [&](int action) {
         bankKey(q, action);
@@ -2201,10 +2307,11 @@ void testPanel()
     };
     const auto dragged = sound(q);
     press(kUndoKeyOfBank);
-    check(near(q.value("Mix"), mix), "undo takes the drag back");
+    check(near(q.value("Duck"), duck), "undo takes the drag back");
     for (int i = 0; i < 20; ++i)
         press(kUndoKeyOfBank);
     Plugin fresh;
+    makeOld(fresh);
     check(sound(q) == sound(fresh), "and everything else");
     for (int i = 0; i < 20; ++i)
         press(kRedoKey);
@@ -2212,7 +2319,7 @@ void testPanel()
     press(kCopyKey);
     choose(q, 13);
     settle();
-    const auto factory = factoryPrograms();
+    const auto factory = opened(fresh, fresh.save()).programs;
     check(q.value("Program") == 13.0 && sound(q) == factory[13], "a tap takes a program");
     press(kPasteKey);
     check(sound(q) == dragged && q.value("Program") == 13.0, "paste");
@@ -2250,7 +2357,7 @@ void testWords()
 {
     Plugin p;
     p.activate();
-    p.screen->on_open(p.p, kW, kH);
+    openPanel(p);
     p.run(640, music);
     sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
     Picture now, whole;
@@ -2330,19 +2437,20 @@ void testWords()
             }
         }
 
-    // The encoders are those of the page, however it was reached. TTY has none, so they stay as they were.
+    // The encoders are those of the page, however it was reached. TTY shows those of CODE, whose other half it is.
     for (const int from : {kClockTab, kSignalTab})
     {
         openPage(p, from);
-        check(p.host.suggested == from, "the encoders of a tab");
+        check(p.host.suggested == encodersOf(from), "the encoders of a tab");
         barKey(p, kCoreKey);
-        check(p.host.suggested == kCodeTab, "the key for the cores shows CODE, and its encoders: " + std::to_string(p.host.suggested));
+        check(p.host.suggested == encodersOf(kCodeTab), "the key for the cores shows CODE, and its encoders: " + std::to_string(p.host.suggested));
         openPage(p, from);
         openPage(p, kTtyTab);
-        check(p.host.suggested == from, "TTY keeps the encoders of the page before: " + std::to_string(p.host.suggested));
+        check(p.host.suggested == encodersOf(kCodeTab), "TTY has the encoders of CODE: " + std::to_string(p.host.suggested));
+        openPage(p, from);
         p.screen->on_close(p.p);
         p.screen->on_open(p.p, kW, kH);
-        check(p.host.suggested == from, "also when it is opened again: " + std::to_string(p.host.suggested));
+        check(p.host.suggested == encodersOf(from), "also when it is opened again: " + std::to_string(p.host.suggested));
     }
 
     // A name that is too long for its cell says so.
@@ -2364,16 +2472,16 @@ void testWords()
     p.run(64, {});
     check(p.value("Program") == 0.0, "back to the first: " + text(p.value("Program")));
     openPage(p, kSignalTab);
-    p.set("Mix", 0.2);
+    p.set("Duck", 0.2);
     p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 690, 96);
     p.screen->touch(p.p, SIXTEEN_TOUCH_UP, 755, 96);
     p.run(64, {});
-    check(p.value("Mix") > 0.3, "a flick turns a knob: " + text(p.value("Mix")));
-    p.set("Mix", 0.2);
+    check(p.value("Duck") > 0.3, "a flick turns a knob: " + text(p.value("Duck")));
+    p.set("Duck", 0.2);
     p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 690, 96);
     p.screen->touch(p.p, SIXTEEN_TOUCH_UP, 710, 96);
     p.run(64, {});
-    check(p.value("Mix") == 0.2, "a finger that rests does not: " + text(p.value("Mix")));
+    check(p.value("Duck") == 0.2, "a finger that rests does not: " + text(p.value("Duck")));
 
     // From the song's clock to a free one of the same speed is one step.
     program({{"Program", 5}, {"Sync", 3}, {"Cycle", 7}, {"Freq", 0.1}});
@@ -2432,10 +2540,10 @@ void testCores()
         q.set("Program", 10);
         q.set("Mix", 1.0);
         q.run(44100, music);
-        q.screen->on_open(q.p, kW, kH);
+        openPanel(q);
         const auto before = opened(q, q.save());
         barKey(q, kCoreKey);
-        tap(q, core % 4 * 195 + 98, 65 + core / 4 * 69 + 34);
+        tap(q, core % 5 * 156 + 78, 65 + core / 5 * 69 + 34);
         q.run(64, music);
         check(q.value("Core") == core && q.value("Operator 1") > 0.0, name + "is there, with instructions");
         const Audio a = q.run(132300, music);
@@ -2456,7 +2564,7 @@ void testConsole()
     Plugin p;
     p.activate();
     p.run(640, music);
-    p.screen->on_open(p.p, kW, kH);
+    openPanel(p);
     openPage(p, kTtyTab);
     const auto line = [&](const char* s) {
         typeLine(p, s);
@@ -2479,6 +2587,40 @@ void testConsole()
     line("core cpu");
     line("sub f0e8");
     is("Operator 2", 4, "sub"), is("2 High", 0xf0, "sub"), is("2 Low", 0xe8, "sub");
+    // An operator of another core does nothing here
+    line("fwd 2000");
+    is("Core", 0, "an operator of another core"), is("Operator 2", 4, "an operator of another core"), is("2 High", 0xf0, "an operator of another core");
+    line("core cut");
+    is("Core", 8, "core cut");
+    line("1:4 0104 hlf 4080");
+    is("Operator 1", 3, "a cut"), is("1 High", 1, "a cut"), is("1 Low", 4, "a cut");
+    is("Operator 2", 2, "how it moves"), is("2 High", 0x40, "how it moves"), is("2 Low", 0x80, "how it moves");
+    line("echo 1/8.");
+    is("Echo Time", 8, "echo 1/8.");
+    line("fall -40");
+    is("Fall", -0.4, "fall -40");
+    line("smooth 70");
+    is("Smooth", 0.7, "smooth 70");
+    line("bass 120");
+    check(shown("Keep Bass") == "120 Hz", "bass 120: " + shown("Keep Bass"));
+    line("splice 4");
+    check(shown("Splice") == "4.0 ms", "splice 4: " + shown("Splice"));
+    line("memory clear");
+    is("Memory", 1, "memory clear");
+    line("bits 6");
+    is("Bits", 6, "bits 6");
+    line("rate 8000");
+    check(shown("Rate") == "8.0 kHz" || shown("Rate") == "8000 Hz", "rate 8000: " + shown("Rate"));
+    line("mutate 40");
+    is("Mutate", 0.4, "mutate 40");
+    line("bits off");
+    is("Bits", 16, "bits off");
+    line("rate off");
+    is("Rate", 1, "rate off");
+    line("memory 12 bit");
+    is("Memory", 0, "memory 12 bit");
+    line("core cpu");
+    line("sub f0e8");
     line("mix 40");
     is("Mix", 0.4, "mix 40");
     line("fb 25");
@@ -2621,7 +2763,8 @@ void testFormulas()
 {
     Plugin p;
     p.activate();
-    p.screen->on_open(p.p, kW, kH);
+    makeOld(p);
+    openPanel(p);
     p.set("Mix", 1.0);
     p.run(640, music);
     openPage(p, kTtyTab);
@@ -2680,6 +2823,7 @@ void testBounce()
     const auto prepared = [](Plugin& p, bool protect) { // what plays is the memory, bent, and nothing else
         p.playing = false;
         p.activate();
+        makeOld(p);
         p.set("Program", 16); // backwards every now and then
         p.set("Sync", 0);
         p.set("Freq", 0.5);
@@ -2699,7 +2843,7 @@ void testBounce()
         if (protect)
             p.set("Write Protect", 1);
         p.run(6400, protect ? Source{} : Source{music});
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
     };
     for (const bool protect : {true, false})
     {
@@ -2808,8 +2952,9 @@ void testBounce()
         Plugin c;
         c.playing = false;
         c.activate();
+        makeOld(c);
         check(c.run(44100, {}).asleep, "sleeps");
-        c.screen->on_open(c.p, kW, kH);
+        openPanel(c);
         barKey(c, kBounceKey);
         c.run(6400, {});
         c.run(65536 * 2, music);
@@ -2829,7 +2974,7 @@ void testBounce()
         p.set("2 Low", 0xf0);
         p.set("Feedback", 0.0);
         p.set("Mix", 1.0);
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         p.run(44100 * 2, music);
         p.run(44100 * 2, {});
         barKey(p, kBounceKey); // two seconds of sound, and from the sixth on nothing is left in the memory
@@ -2925,7 +3070,7 @@ void testBounce()
         h.set("2 Low", 0x7c);
         h.set("Feedback", 1.05);
         h.run(44100 * 3, music);
-        h.screen->on_open(h.p, kW, kH);
+        openPanel(h);
         check(h.run(44100 * 4, {}).peak(44100 * 3) > 0.05, "howls");
         typeLine(h, "wipe");
         const Audio after = h.run(44100 * 2, {});
@@ -2960,7 +3105,7 @@ void testSteps()
         Plugin p;
         if (! early)
             p.activate();
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         openPage(p, kTtyTab);
         typeLine(p, "wipe");
         p.p->on_main_thread(p.p);
@@ -3006,7 +3151,7 @@ void testSteps()
         p.run(6400, {});
         p.set("Write Protect", 1);
         p.set("Mix", 1.0);
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         openPage(p, kTtyTab);
         for (const char* line : {"wipe", "undo"})
         {
@@ -3029,7 +3174,7 @@ void testSteps()
             p.set("Freq", 0.5);
             p.run(65536 + 640, music);
             p.p->on_main_thread(p.p);
-            p.screen->on_open(p.p, kW, kH);
+            openPanel(p);
             openPage(p, kCodeTab);
             const auto before = sound(p);
             barKey(p, kBounceKey);
@@ -3065,7 +3210,7 @@ void testSteps()
             p.set("Limiter", 1);
             p.set("Operator 2", 4);
             p.run(65536 + 640, music);
-            p.screen->on_open(p.p, kW, kH);
+            openPanel(p);
             const double was = p.value("2 Low"), op = p.value("Operator 2");
             if (way == 0)
             {
@@ -3103,7 +3248,7 @@ void testSteps()
         Plugin p;
         p.activate();
         p.set("Mix", 0.4);
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         openPage(p, kCodeTab);
         p.set("Mix", 1.0);
         settle(p);
@@ -3127,7 +3272,7 @@ void testSteps()
         p.set("Write Protect", 1);
         p.run(640, {});
         const auto recorded = opened(p, p.save()).memory;
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         const auto line = [&](const char* what) {
             typeLine(p, what);
             settle(p, {});
@@ -3192,7 +3337,7 @@ void testSteps()
     {
         // More steps than the queue holds, for a host that asks for nothing until much later
         Plugin p;
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         const auto list = presetList();
         for (int i = 0; i < 600; ++i)
             p.preset(list[static_cast<size_t>(i % 30)].key.c_str());
@@ -3250,7 +3395,7 @@ void testBanks()
         gEntry->init((at + file).c_str());
         Plugin p;
         p.activate();
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         openPage(p, kTtyTab);
         typeLine(p, "load mine");
         p.run(64, {});
@@ -3262,7 +3407,7 @@ void testBanks()
         gEntry->init(file);
         Plugin p;
         p.activate();
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         openPage(p, kTtyTab);
         const auto before = p.save();
         typeLine(p, "ls");
@@ -3277,7 +3422,7 @@ void testBanks()
         // The steps before a bank stay when it is taken back and brought again.
         Plugin p;
         p.activate();
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         const auto step = [&](const char* line) {
             openPage(p, kTtyTab);
             typeLine(p, line);
@@ -3315,7 +3460,7 @@ void testBanks()
         p.run(65536 + 640, music);
         p.set("Write Protect", 1);
         p.run(640, {});
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         openPage(p, kTtyTab);
         const auto step = [&](const char* line) {
             typeLine(p, line);
@@ -3350,7 +3495,7 @@ void testBanks()
                 continue;
             Plugin p;
             p.activate();
-            p.screen->on_open(p.p, kW, kH);
+            openPanel(p);
             openPage(p, kTtyTab);
             typeLine(p, "load loud");
             p.run(640, music);
@@ -3390,7 +3535,7 @@ void testBanks()
         Plugin p;
         p.activate();
         p.run(640, {});
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         openPage(p, kTtyTab);
         check(p.load(project), "loads");
         typeLine(p, "load mine");
@@ -3407,10 +3552,11 @@ void testBanks()
             Plugin q;
             q.playing = false;
             q.activate();
+            makeOld(q); // KEEP BASS would let the last of the input ring out into the empty memory
             q.set("Sync", 0);
             q.set("Freq", 0.5);
             q.run(65536 + 640, music);
-            q.screen->on_open(q.p, kW, kH);
+            openPanel(q);
             openPage(q, kTtyTab);
             typeLine(q, "reset");
             if (ran)
@@ -3429,7 +3575,7 @@ void testBanks()
             write("bank " + std::string(1, static_cast<char>('a' + i)) + ".p8bank", good);
         Plugin p;
         p.activate();
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         openPage(p, kTtyTab);
         std::set<uint64_t> pages;
         for (const char* line : {"ls", "ls 2", "ls 3", "ls 4", "ls 9", "ls 0", "ls x"})
@@ -3459,7 +3605,7 @@ void testBanks()
         p.activate();
         p.set("Mix", 0.77);
         p.run(640, music);
-        p.screen->on_open(p.p, kW, kH);
+        openPanel(p);
         const auto before = p.save();
         openPage(p, kBankTab);
         const auto press = [&](int i) { // the first file is at the top left, the second beside it
@@ -3664,7 +3810,7 @@ void testHostCalls()
         check(p.host.calls() <= 1 && p.out.empty(), "playing with the page closed asks nothing of the host: " + std::to_string(p.host.calls()) + " calls, " +
                                                         std::to_string(p.out.size()) + " events in program " + std::to_string(program));
     }
-    p.screen->on_open(p.p, kW, kH);
+    openPanel(p);
     Picture picture;
     auto s = picture.surface();
     sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
@@ -3688,35 +3834,569 @@ void testHostCalls()
     check(p.host.calls() == 0, "silent, it asks nothing of the host: " + std::to_string(p.host.calls()) + " calls");
 }
 
-// The factory grooves should answer a single hit, even with no other notes in the loop.
+// CUT with nothing else in the way: one bar in the memory, only what comes back, no echoes, filters or levels.
+void bareCuts(Plugin& p)
+{
+    makeOld(p);
+    const std::pair<const char*, double> kBare[] = {{"Core", 8}, {"Operator 1", 1}, {"1 High", 0}, {"1 Low", 0}, {"Operator 2", 0}, {"2 High", 0}, {"2 Low", 0}, {"Sync", 3}, {"Cycle", 3},
+                                                    {"Input", 0}, {"Limiter", 0}, {"Filter", 0}, {"Filter Place", 0}, {"Feedback", 0}, {"Flip L/R", 0}, {"Output", 0}, {"Mix", 1}, {"Duck", 0},
+                                                    {"Fall", 0}, {"Splice", 0.5}, {"Smooth", 0}, {"Keep Bass", 0}, {"Echo Time", 0}};
+    for (const auto& [name, v] : kBare)
+        p.set(name, v);
+}
+
+// Which eighth of the bar is heard in each of its eighths. In 120 beats a minute one is 11,025 frames long.
+void testCuts()
+{
+    constexpr int kEighth = 11025, kBar = 8 * kEighth;
+    const auto tone = [](int step) { return 400.0 + 160.0 * step; };
+    const Source steps = [&](int64_t f, float& l, float& r) {
+        l = r = static_cast<float>(0.2 * std::sin(2.0 * kPi * tone(static_cast<int>(f / kEighth % 8)) * static_cast<double>(f) / kRate));
+    };
+    const auto heard = [&](const Audio& a, int bar) { // a letter for each eighth, '-' where there is nothing
+        std::string s;
+        for (int k = 0; k < 8; ++k)
+        {
+            const auto at = static_cast<size_t>(bar * kBar + k * kEighth + 3000);
+            double most = 0.02;
+            char c = '-';
+            for (int t = 0; t < 8; ++t)
+                if (const double x = partial(a.l, at, 4096, tone(t)); x > most)
+                    most = x, c = static_cast<char>('1' + t);
+            s += c;
+        }
+        return s;
+    };
+    using Values = std::vector<std::pair<const char*, double>>;
+    const auto play = [&](const Values& values, int bars = 3) {
+        Plugin p;
+        p.activate();
+        bareCuts(p);
+        for (const auto& [name, v] : values)
+            p.set(name, v);
+        return p.run(bars * kBar + kEighth, steps);
+    };
+    struct Case
+    {
+        const char* what;
+        Values values;
+        const char* want;
+    };
+    const Case kCases[] = {
+        {"no step is cut", {{"1 Low", 0x20}}, "12345678"},
+        {"cutting is off", {{"Operator 1", 0}, {"1 High", 0xff}, {"1 Low", 0x20}}, "12345678"},
+        {"every second eighth is the one before", {{"1 High", 0xff}, {"1 Low", 0x20}}, "11335577"},
+        {"only where the steps are", {{"1 High", 0x0f}, {"1 Low", 0x20}}, "12345577"},
+        {"a quarter again", {{"1 High", 0xff}, {"1 Low", 0x40}}, "12125656"},
+        {"one eighth four times", {{"1 High", 0xff}, {"1 Low", 0x60}}, "11115555"},
+        {"half a bar again", {{"1 High", 0xff}, {"1 Low", 0x80}}, "12341234"},
+        {"neighbours trade places", {{"1 High", 0xff}, {"2 High", 0x20}}, "21436587"},
+        {"quarters trade places", {{"1 High", 0xff}, {"2 High", 0x40}}, "34127856"},
+        {"gaps", {{"2 Low", 0x11}}, "123-567-"},
+        {"gaps beside cuts", {{"1 High", 0x02}, {"1 Low", 0x20}, {"2 Low", 0x01}}, "1234567-"},
+        {"backwards, the one that has just been", {{"1 High", 0x11}, {"Operator 2", 1}}, "12335677"},
+    };
+    for (const Case& c : kCases)
+    {
+        const std::string now = heard(play(c.values), 2);
+        check(now == c.want, std::string(c.what) + ": " + now + " and not " + c.want);
+    }
+    {
+        // How often: always, one round in two, one in four, and any, which is the same ones every time.
+        const auto rounds = [&](int every) {
+            const Audio a = play({{"Operator 1", every}, {"1 High", 0xff}, {"1 Low", 0x20}}, 9);
+            std::string s;
+            for (int bar = 1; bar < 9; ++bar)
+                s += heard(a, bar) == "11335577" ? 'x' : heard(a, bar) == "12345678" ? '.' : '?';
+            return s;
+        };
+        const std::string always = rounds(1), two = rounds(2), four = rounds(3), any = rounds(4);
+        check(always == "xxxxxxxx", "always: " + always);
+        check(two == "x.x.x.x." || two == ".x.x.x.x", "one round in two: " + two);
+        check(std::count(four.begin(), four.end(), 'x') == 2 && std::count(four.begin(), four.end(), '.') == 6, "one round in four: " + four);
+        check(any == rounds(4), "any, but the same every time: " + any);
+    }
+    {
+        // FALL: the four times get quieter, or come up.
+        const auto levels = [&](double fall) {
+            const Audio a = play({{"1 High", 0xff}, {"1 Low", 0x60}, {"Fall", fall}});
+            std::array<double, 4> v;
+            for (int k = 0; k < 4; ++k)
+                v[static_cast<size_t>(k)] = partial(a.l, static_cast<size_t>(2 * kBar + k * kEighth + 3000), 4096, tone(0));
+            return v;
+        };
+        const auto even = levels(0.0), down = levels(0.8), up = levels(-0.8);
+        check(near(even[3], even[0], 0.02 * even[0]), "the same level each time");
+        check(near(down[0], even[0], 0.02 * even[0]) && down[1] < 0.9 * down[0] && down[2] < 0.9 * down[1] && down[3] < 0.5 * down[0], "each time quieter: " + text(down[3] / down[0]));
+        check(up[1] > 1.1 * up[0] && up[2] > 1.1 * up[1] && near(up[3], even[0], 0.25 * even[0]), "each time louder: " + text(up[0] / up[3]));
+    }
+    {
+        // Nothing clicks where a piece begins. A tone has no step in it that is steeper than its own; a hard splice does.
+        const Source steady = [](int64_t f, float& l, float& r) { l = r = static_cast<float>(0.3 * std::sin(2.0 * kPi * 331.0 * static_cast<double>(f) / kRate)); };
+        const auto roughness = [&](const Values& values, bool hold) {
+            Plugin p;
+            p.activate();
+            bareCuts(p);
+            p.set("1 High", 0xff);
+            for (const auto& [name, v] : values)
+                p.set(name, v);
+            Audio a = p.run(2 * kBar + 5000, steady);
+            if (hold)
+            {
+                p.set("Write Protect", 1);
+                a = p.run(2 * kBar, {});
+            }
+            double most = 0.0;
+            for (size_t i = hold ? 64 : kBar + 200; i + 8 < a.l.size(); ++i) // two steps of the memory's clock apart
+                most = std::max(most, std::fabs(static_cast<double>(a.l[i]) - 2.0 * a.l[i + 4] + a.l[i + 8]));
+            return most;
+        };
+        const double plain = roughness({}, false), hard = roughness({{"1 Low", 0x24}, {"Splice", 0}}, false);
+        check(hard > 3.0 * plain, "a splice of no length is heard: " + text(hard) + " beside " + text(plain));
+        const std::pair<const char*, Values> kSoft[] = {{"repeats", {{"1 Low", 0x24}}}, {"trades", {{"2 High", 0x30}}}, {"gaps", {{"2 Low", 0x55}}}, {"backwards", {{"Operator 2", 1}}},
+                                                        {"at half the speed", {{"Operator 2", 2}}}, {"twice as fast", {{"Operator 2", 3}}}, {"down to a stop", {{"Operator 2", 4}}}};
+        for (const auto& [what, values] : kSoft)
+        {
+            const double soft = roughness(values, false), held = roughness(values, true);
+            check(soft < 0.6 * hard, std::string(what) + " without a click: " + text(soft) + ", hard " + text(hard));
+            check(held < 0.6 * hard, std::string(what) + " in a memory that is held: " + text(held));
+        }
+    }
+    {
+        // KEEP BASS: what is low goes past the cuts, also where they leave a gap.
+        const Source low = [](int64_t f, float& l, float& r) { l = r = static_cast<float>(0.3 * std::sin(2.0 * kPi * 55.0 * static_cast<double>(f) / kRate)); };
+        const auto inGap = [&](double keep) {
+            Plugin p;
+            p.activate();
+            bareCuts(p);
+            p.set("2 Low", 0x55);
+            p.set("Keep Bass", keep);
+            const Audio a = p.run(2 * kBar, low);
+            return partial(a.l, static_cast<size_t>(kBar + kEighth + 1500), 8192, 55.0) / partial(a.l, static_cast<size_t>(kBar + 1500), 8192, 55.0);
+        };
+        const double without = inGap(0.0), with = inGap(0.8);
+        check(without < 0.05 && with > 0.8, "the bass goes on in a gap: " + text(with) + ", and without: " + text(without));
+    }
+}
+
+// How late the echoes of CUT are, in notes of the song, whatever its clock does.
+void testEchoes()
+{
+    static const double kBeats[] = {0.125, 1.0 / 6, 0.25, 1.0 / 3, 0.375, 0.5, 2.0 / 3, 0.75, 1, 1.25, 1.5, 2, 3, 4};
+    const Source hit = [](int64_t f, float& l, float& r) { l = r = f >= 100 && f < 400 ? static_cast<float>(0.5 * std::sin(0.2 * static_cast<double>(f - 100))) : 0.0f; };
+    const auto late = [&](double tempo, bool song, const std::vector<std::pair<const char*, double>>& values, double expected) {
+        Plugin p;
+        p.tempo = tempo;
+        p.playing = song;
+        p.activate();
+        bareCuts(p);
+        p.set("Feedback", 0.5);
+        for (const auto& [name, v] : values)
+            p.set(name, v);
+        const Audio a = p.run(static_cast<int64_t>(expected) + 3000, hit);
+        size_t from = 1200;
+        while (from < a.l.size() && std::fabs(a.l[from]) < 0.03f)
+            ++from;
+        size_t first = 0;
+        while (first < 1200 && std::fabs(a.l[first]) < 0.06f)
+            ++first;
+        return static_cast<double>(from) - static_cast<double>(first);
+    };
+    for (int k = 0; k < 14; ++k)
+        for (const double tempo : {90.0, 120.0, 174.0})
+        {
+            const double want = kBeats[k] * 60.0 / tempo * kRate;
+            const double got = late(tempo, true, {{"Cycle", 2}, {"Echo Time", k + 1}}, want);
+            check(near(got, want, 90.0), "an echo of " + text(kBeats[k]) + " beats at " + text(tempo) + ": " + text(got) + " frames and not " + text(want));
+        }
+    // With a clock of its own as well, and by 120 beats a minute without a song
+    for (const double freq : {0.45, 0.5, 0.6})
+        check(near(late(100.0, true, {{"Sync", 0}, {"Freq", freq}, {"Echo Time", 8}}, 0.75 * 26460), 0.75 * 26460, 120.0), "three sixteenths beside a free clock at " + text(freq));
+    // Longer than the memory: half as long, and again, until it fits
+    const double got = late(120.0, true, {{"Cycle", 5}, {"Echo Time", 14}}, 11025);
+    check(near(got, 11025, 90.0), "an echo that does not fit is halved: " + text(got));
+}
+
+// The programs that cut answer on the grid of the song: after one hit in two bars, whatever begins later begins on a
+// thirty-second or a triplet. What turns or bends a piece begins where it wants.
 void testGrooves()
 {
-    for (const int bpm : {112, 128, 144})
+    const auto factory = factoryPrograms();
+    const std::vector<PresetName> list = presetList();
+    int answers = 0;
+    for (size_t k = 0; k < 30; ++k)
     {
-        const int bar = static_cast<int>(std::lround(44100 * 240.0 / bpm));
-        const Source hit = [bar](int64_t f, float& l, float& r) {
-            const int i = static_cast<int>(f % bar);
-            l = r = i < 441 ? static_cast<float>(0.45 * std::sin(0.11 * i)) : 0.0f;
+        if (factory[k][0] != 8.0 || factory[k][4] != 0.0 || (static_cast<int>(factory[k][5]) & 3) != 0 || factory[k][kShared - 1] > 0.5)
+            continue;
+        Plugin p;
+        p.tempo = 120.0;
+        check(p.preset(list[k].key.c_str()), list[k].key);
+        p.activate();
+        p.set("Duck", 0.0);
+        p.set("Filter", 0.0);
+        const Source hit = [](int64_t f, float& l, float& r) {
+            const int64_t i = f % 176400;
+            l = r = i < 300 ? static_cast<float>(0.5 * std::sin(0.25 * static_cast<double>(i))) : 0.0f;
         };
-        const auto take = [&](const char* key) {
-            Plugin p;
-            p.tempo = bpm;
-            check(p.preset(key), key);
-            p.activate();
-            return p.run(2 * bar, hit);
-        };
-        const auto accent = [&](const Audio& a, int cycle, int tick) {
-            const auto at = static_cast<size_t>(cycle * bar + bar * tick / 32);
-            return a.peak(at, at + 650);
-        };
-        const Audio cuts = take("say-it-twice");
-        check(accent(cuts, 1, 2) > 0.05 && accent(cuts, 1, 6) > 0.05 && accent(cuts, 1, 10) < 0.005,
-              "B0 repeats the displaced hit, then leaves a gap");
-        const Audio swing = take("small-print");
-        for (int tick : {2, 6})
-            check(accent(swing, 0, tick) > 0.05 && accent(swing, 1, tick) < 0.005 && accent(swing, 1, tick + 1) > 0.05,
-                  "C9 moves both replies one thirty-second later on alternate bars");
+        const Audio a = p.run(176400 * 2, hit);
+        int begins = 0, off = 0;
+        double worst = 0.0;
+        size_t quiet = 0;
+        for (size_t i = 600; i < a.l.size(); ++i)
+        {
+            const bool sounds = std::fabs(a.l[i]) > 0.005f;
+            if (sounds && quiet > 1000 && a.peak(i, i + 300) > 0.02)
+            {
+                const double beat = static_cast<double>(i) / 22050.0;
+                const double away = std::min(std::fabs(beat * 8.0 - std::round(beat * 8.0)) / 8.0, std::fabs(beat * 6.0 - std::round(beat * 6.0)) / 6.0) * 500.0; // ms
+                ++begins;
+                off += away > 12.0;
+                worst = std::max(worst, away);
+            }
+            quiet = sounds ? 0 : quiet + 1;
+        }
+        answers += begins > 1;
+        check(off == 0, list[k].name + ": " + std::to_string(off) + " of " + std::to_string(begins) + " answers beside the grid, by " + text(worst) + " ms at most");
     }
+    check(answers >= 12, "programs that answer a hit: " + std::to_string(answers));
+}
+
+// The clear memory: what comes back is what went in, it is saved and bounced as it is, and the knobs that take from it do.
+void testClear()
+{
+    constexpr int kBar = 88200;
+    const auto tone = [](double hz) { return Source([hz](int64_t f, float& l, float& r) { l = r = static_cast<float>(0.3 * std::sin(2.0 * kPi * hz * static_cast<double>(f) / kRate)); }); };
+    const auto clear = [](Plugin& p, const std::vector<std::pair<const char*, double>>& values) {
+        p.activate();
+        bareCuts(p);
+        p.set("Memory", 1);
+        for (const auto& [name, v] : values)
+            p.set(name, v);
+    };
+    // An echo of a high tone is as loud as the tone. In two bars of 12 bits there is nothing left of it.
+    const auto echoed = [&](int memory, double hz, const std::vector<std::pair<const char*, double>>& values) {
+        Plugin p;
+        clear(p, {{"Cycle", 2}, {"Feedback", 1.0}, {"Echo Time", 9}});
+        p.set("Memory", memory);
+        for (const auto& [name, v] : values)
+            p.set(name, v);
+        const Source all = tone(hz);
+        const Audio a = p.run(36000, [&](int64_t f, float& l, float& r) { all(f, l, r); l = r = f < 11025 ? l : 0.0f; });
+        return partial(a.l, 24000, 8192, hz) / 0.3;
+    };
+    const double kept = echoed(1, 14000.0, {}), lost = echoed(0, 14000.0, {});
+    check(kept > 0.97 && kept < 1.03 && lost < 0.2, "an echo at 14 kHz: " + text(kept) + ", with 12 bits " + text(lost));
+    check(echoed(1, 441.0, {}) > 0.97, "and at 441 Hz");
+    // Three bits leave a sound that is far from the tone; a low rate brings frequencies that were not there.
+    const auto beside = [&](const std::vector<std::pair<const char*, double>>& values, double at) {
+        Plugin p;
+        clear(p, {{"Smooth", 0}});
+        for (const auto& [name, v] : values)
+            p.set(name, v);
+        p.run(kBar, tone(1000.0));
+        const Audio a = p.run(kBar, tone(1000.0));
+        return partial(a.l, 8192, 32768, at);
+    };
+    check(beside({}, 3000.0) < 1.0e-4 && beside({{"Bits", 3}, {"Filter Place", 3}}, 3000.0) > 0.003, "three bits: " + text(beside({{"Bits", 3}, {"Filter Place", 3}}, 3000.0)));
+    double rate = 0.0;
+    {
+        Plugin p;
+        check(p.params->text_to_value(p.p, p.id("Rate"), "8000 Hz", &rate) && rate > 0.0 && rate < 1.0, "a rate by its name: " + text(rate));
+    }
+    check(beside({}, 7000.0) < 1.0e-4 && beside({{"Rate", rate}, {"Filter Place", 3}}, 7000.0) > 0.01, "8 kHz: " + text(beside({{"Rate", rate}, {"Filter Place", 3}}, 7000.0)));
+    check(beside({{"Rate", rate}, {"Bits", 2}, {"Filter Place", 0}}, 7000.0) < 1.0e-4, "nowhere, they do nothing");
+
+    // Held, it is saved and loads as it is.
+    Plugin a;
+    clear(a, {{"1 High", 0x33}, {"1 Low", 0x09}, {"Mutate", 0.4}});
+    a.run(kBar * 2 + 5000, music);
+    const auto open = a.save();
+    a.set("Write Protect", 1.0);
+    a.run(640, {});
+    const auto saved = a.save();
+    const Saved in = opened(a, saved);
+    check(in.kind == 2 && in.memory.size() == size_t(kBar) * 4 && open.size() < 10500, "a loop of one bar is saved with all its frames: " + std::to_string(in.memory.size()));
+    Plugin b;
+    check(b.load(saved) && b.save() == saved, "saves the same before it plays");
+    b.activate();
+    a.p->reset(a.p);
+    a.now = b.now = 0;
+    const Audio one = a.run(kBar * 2, {}), two = b.run(kBar * 2, {});
+    check(two.peak() > 0.05 && difference(one, two) == 0.0, "sounds the same: " + text(two.peak()) + ", " + text(difference(one, two)));
+    check(b.save() == saved, "saves the same after it played");
+    check(b.load(open) && b.save() == open && b.load(saved) && b.save() == saved, "in a row");
+    b.run(6400, music);
+    check(b.save() == saved, "and while it plays");
+    Rng rng{17};
+    for (int i = 0; i < 60; ++i)
+    {
+        std::vector<uint8_t> bad(saved.begin(), saved.begin() + rng.below(static_cast<int>(saved.size())));
+        check(! b.load(bad), "a state cut short is refused");
+        bad = saved;
+        bad[bad.size() - in.memory.size() - 30 * kLater * 8 - 9 + static_cast<size_t>(rng.below(5))] ^= static_cast<uint8_t>(1 + rng.below(255));
+        if (b.load(bad))
+            check(b.run(1024, music).finite(), "a changed state still runs");
+        check(b.load(saved), "back");
+    }
+    check(b.save() == saved, "and nothing is lost");
+
+    // BOUNCE: what is cut becomes the recording, and nothing cuts it again. One step back has everything as it was.
+    for (const bool held : {false, true})
+    {
+        const std::string name = held ? "a held loop, bounced: " : "bounced: ";
+        Plugin p;
+        clear(p, {{"1 High", 0xff}, {"1 Low", 0x10}, {"2 High", 0x22}, {"2 Low", 0x40}, {"Mutate", 0.3}});
+        p.run(kBar * 2, music);
+        if (held)
+            p.set("Write Protect", 1.0);
+        p.run(640, held ? Source{} : Source{music});
+        openPanel(p);
+        const auto before = p.save();
+        barKey(p, kBounceKey);
+        const Audio first = p.run(kBar, held ? Source{} : Source{music});
+        p.run(1024, {});
+        p.p->on_main_thread(p.p);
+        check(p.value("Core") == 8.0 && p.value("Operator 1") == 0.0 && p.value("2 High") == 0.0 && p.value("2 Low") == 0.0 && p.value("Mutate") == 0.0 && p.value("Write Protect") == 1.0, name + "it plays, as it is");
+        const Audio then = p.run(kBar * 2, {});
+        double off = 0.0;
+        for (size_t i = 8192; i < 80000; ++i)
+            off = std::max(off, std::fabs(static_cast<double>(first.l[i]) - then.l[i - 1024 + kBar]));
+        check(first.peak() > 0.05 && off < 2.0e-4, name + "what plays is what played: " + text(off));
+        const auto bounced = p.save();
+        check(opened(p, bounced).kind == 2 && opened(p, bounced).memory.size() == size_t(kBar) * 4, name + "and is saved");
+        Plugin q;
+        check(q.load(bounced) && q.save() == bounced, name + "and loads");
+        barKey(p, kUndoKey);
+        p.run(640, {});
+        check(sound(p) == opened(p, before).sounding && p.value("Write Protect") == held, name + "undo");
+        if (held)
+            check(p.save() == before, name + "undo has the loop as well");
+        p.screen->on_close(p.p);
+    }
+
+    // The clock's pads bend all of the loop, in either memory, and what comes after them is in time again.
+    for (const int memory : {0, 1})
+        for (const auto& [pad, share] : {std::pair<int, double>{2, 0.5}, {6, 1.5}, {0, 0.0}})
+        {
+            const std::string name = std::string(memory ? "clear" : "12 bits") + ", pad " + std::to_string(pad) + ": ";
+            Plugin p, plain;
+            for (Plugin* q : {&p, &plain})
+            {
+                clear(*q, {{"Memory", memory}});
+                q->run(kBar * 2, tone(441.0));
+            }
+            p.screen->on_open(p.p, kW, kH);
+            openPage(p, kPlayTab);
+            sideKey(p, kBendKey);
+            p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 51 + pad * 96, 62);
+            p.run(22050, tone(441.0));
+            const Audio bent = p.run(22016, tone(441.0));
+            plain.run(22050 + 22016, tone(441.0));
+            if (pad == 0)
+                check(bent.peak(8000) < 0.001, name + "it stands, silent: " + text(bent.peak(8000)));
+            else
+                check(partial(bent.l, 2048, 16384, 441.0 * share) > 0.25 && partial(bent.l, 2048, 16384, 441.0) < 0.02, name + "all of it at that speed: " + text(partial(bent.l, 2048, 16384, 441.0 * share)));
+            p.screen->touch(p.p, SIXTEEN_TOUCH_UP, 51 + pad * 96, 62);
+            p.run(kBar * 2, tone(441.0));
+            plain.run(kBar * 2, tone(441.0));
+            const Audio x = p.run(kBar, tone(441.0)), y = plain.run(kBar, tone(441.0));
+            check(difference(x, y) < 0.002, name + "in time again: " + text(difference(x, y)));
+            p.screen->on_close(p.p);
+        }
+}
+
+// PLAY, the page the panel opens on: steps, rows of keys, and the column beside them.
+void testPlay()
+{
+    Plugin p;
+    p.activate();
+    p.set("Program", 1); // echoes, and no cuts
+    p.run(64, music);
+    p.screen->on_open(p.p, kW, kH);
+    check(p.host.suggested == encodersOf(kPlayTab), "it opens on PLAY, with its encoders");
+    const auto settle = [&] { p.run(256, music); };
+    const auto code = [&] {
+        char s[64];
+        std::snprintf(s, sizeof s, "%d %02x %02x %d %02x %02x", static_cast<int>(p.value("Operator 1")), static_cast<int>(p.value("1 High")), static_cast<int>(p.value("1 Low")),
+                      static_cast<int>(p.value("Operator 2")), static_cast<int>(p.value("2 High")), static_cast<int>(p.value("2 Low")));
+        return std::string(s);
+    };
+    const auto after = [&](const std::string& want, const char* what) {
+        settle();
+        check(code() == want, std::string(what) + ": " + code() + " and not " + want);
+    };
+    const auto start = sound(p);
+    check(code() == "0 00 00 0 00 00", "a program without cuts: " + code());
+    // The first key is heard: all steps, always. One step back undoes both.
+    playKey(p, kRepeatRow, 2);
+    after("1 ff 20 0 00 00", "a length to repeat");
+    sideKey(p, kBackKey);
+    after("0 00 00 0 00 00", "one step back");
+    check(sound(p) == start, "to where it was");
+    openPage(p, kBankTab);
+    bankKey(p, kRedoKey);
+    openPage(p, kPlayTab);
+    after("1 ff 20 0 00 00", "and again");
+    playKey(p, kRepeatRow, 0);
+    after("1 ff a0 0 00 00", "two lengths");
+    playKey(p, kRepeatRow, 2);
+    after("1 ff 80 0 00 00", "the same key takes it away");
+    playKey(p, kSwapRow, 1);
+    after("1 ff 80 0 40 00", "what trades places");
+    playKey(p, kMoveRow, 1);
+    after("1 ff 80 1 40 00", "backwards");
+    playKey(p, kMoveRow, 0);
+    after("1 ff 80 0 40 00", "and forwards");
+    playKey(p, kWhenRow, 3);
+    after("3 ff 80 0 40 00", "one round in four");
+    // Three more ways to move, which are the lowest two bits beside what trades places, and loops of an odd length
+    playKey(p, kMoveRow, 5);
+    after("3 ff 80 0 41 00", "three quarters of the speed");
+    playKey(p, kMoveRow, 6);
+    after("3 ff 80 0 42 00", "one and a half times");
+    playKey(p, kMoveRow, 7);
+    after("3 ff 80 0 43 00", "a scratch");
+    playKey(p, kSwapRow, 1);
+    after("3 ff 80 0 03 00", "and it stays one without what trades places");
+    playKey(p, kSwapRow, 1);
+    playKey(p, kMoveRow, 2);
+    after("3 ff 80 2 40 00", "half the speed takes it away");
+    playKey(p, kMoveRow, 0);
+    for (const char* const want : {"3 ff 81 0 40 00", "3 ff 82 0 40 00", "3 ff 83 0 40 00", "3 ff 80 0 40 00"})
+    {
+        playKey(p, kRepeatRow, kOddKey);
+        after(want, "a loop of three, five, seven, and none");
+    }
+    playKey(p, kSwapRow, kBackwardsKey);
+    settle();
+    check(p.value("Reverse") == 1.0, "all of it backwards");
+    playKey(p, kSwapRow, kBackwardsKey);
+    settle();
+    check(p.value("Reverse") == 0.0, "and forwards again");
+    // The two amounts, by a finger to the side. FALL goes both ways.
+    for (int which = 0; which < 2; ++which)
+    {
+        const char* const name = which ? "Fall" : "Mutate";
+        const auto before = sound(p);
+        dragAmount(p, which, 70);
+        settle();
+        check(p.value(name) > 0.15, std::string(name) + " by a finger: " + text(p.value(name)));
+        dragAmount(p, which, -105);
+        settle();
+        check(which ? p.value(name) < -0.05 : p.value(name) == 0.0, std::string(name) + " and back: " + text(p.value(name)));
+        for (int i = 0; i < 2; ++i)
+            sideKey(p, kBackKey);
+        settle();
+        check(sound(p) == before, std::string(name) + ": two steps back");
+    }
+    // The steps turn into the clock's speeds: held like a note, and no part of the program.
+    {
+        const auto before = sound(p);
+        sideKey(p, kBendKey);
+        for (int pad = 0; pad < 8; ++pad)
+        {
+            p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 51 + pad * 96, 62);
+            settle();
+            p.screen->touch(p.p, SIXTEEN_TOUCH_UP, 51 + pad * 96, 62);
+            settle();
+        }
+        check(sound(p) == before && code() == "3 ff 80 0 40 00", "speeds change no program: " + code());
+        sideKey(p, kBendKey);
+    }
+    // A step goes from cut to silent, to as recorded, to cut.
+    stepKey(p, 2);
+    after("3 df 80 0 40 20", "a gap");
+    stepKey(p, 2);
+    after("3 df 80 0 40 00", "as recorded");
+    stepKey(p, 2);
+    after("3 ff 80 0 40 00", "cut again");
+    // Hold, and what the dice bring: always something that cuts, that lasts in a project, and that one step takes back
+    sideKey(p, kHoldKey);
+    settle();
+    check(p.value("Write Protect") == 1.0, "hold");
+    sideKey(p, kHoldKey);
+    settle();
+    check(p.value("Write Protect") == 0.0, "and on");
+    const auto mine = code();
+    std::set<std::string> thrown;
+    for (int i = 0; i < 40; ++i)
+    {
+        sideKey(p, kDiceKey);
+        settle();
+        const int cuts = static_cast<int>(p.value("1 High")), gaps = static_cast<int>(p.value("2 Low"));
+        const bool does = p.value("Operator 1") > 0.0 && ((cuts != 0 && (p.value("1 Low") > 0.0 || p.value("2 High") > 0.0 || p.value("Operator 2") > 0.0)) || gaps != 0);
+        check(p.value("Core") == 8.0 && does && gaps != 0xff, "the dice cut something: " + code());
+        thrown.insert(code());
+        sideKey(p, kBackKey);
+        after(mine, "one step takes it back");
+    }
+    check(thrown.size() > 25, "the dice fall in " + std::to_string(thrown.size()) + " ways of 40");
+    // On a program of another core the page offers to go to the cuts.
+    p.set("Program", 25);
+    settle();
+    const auto other = sound(p);
+    check(p.value("Core") != 8.0, "a program of another core");
+    playKey(p, kRepeatRow, 2);
+    stepKey(p, 3);
+    settle();
+    check(sound(p) == other, "its instructions are not touched from here");
+    tap(p, 130, 188);
+    settle();
+    check(p.value("Core") == 8.0 && p.value("Operator 1") == 1.0 && p.value("1 High") > 0.0, "cut steps here: " + code());
+    check(! p.gestureFault, "gestures");
+    for (const auto& [id, n] : p.open)
+        check(n == 0, "a gesture without an end");
+    p.screen->on_close(p.p);
+}
+
+// SOUND: every box turns its own parameter and nothing else, and the keys below them.
+void testSoundPage()
+{
+    static const std::pair<int, const char*> kBoxes[] = {{kEchoBox, "Echo Time"}, {kFeedbackBox, "Feedback"}, {kToneBox, "Filter"}, {kBitsBox, "Bits"}, {kRateBox, "Rate"}, {kDuckBox, "Duck"},
+                                                         {kDriveBox, "Input"}, {kBassBox, "Keep Bass"}, {kSmoothBox, "Smooth"}, {kSpliceBox, "Splice"}, {kLimitBox, "Limiter"}, {kOutputBox, "Output"}};
+    Plugin p;
+    p.activate();
+    p.run(640, music);
+    p.screen->on_open(p.p, kW, kH);
+    openPage(p, kSignalTab);
+    check(p.host.suggested == encodersOf(kSignalTab), "its encoders");
+    const auto settle = [&] { p.run(256, music); };
+    for (const auto& [box, name] : kBoxes)
+    {
+        const auto before = sound(p);
+        const double was = p.value(name);
+        if (box == kLimitBox)
+            tap(p, box % 6 * 130 + 65, 90 + box / 6 * 53);
+        else
+            dragBox(p, box, was > 0.5 ? -90 : 90);
+        settle();
+        const auto now = sound(p);
+        int changed = 0;
+        for (size_t i = 0; i < now.size(); ++i)
+            changed += now[i] != before[i];
+        check(changed == 1 && p.value(name) != was, std::string(name) + " and nothing else: " + text(was) + " to " + text(p.value(name)) + ", " + std::to_string(changed) + " changed");
+        check(near(told(p, name), p.value(name)), std::string(name) + ": the host hears of it");
+        barKey(p, kUndoKey);
+        settle();
+        check(sound(p) == before, std::string(name) + ": one step back");
+    }
+    const auto key = [&](int which, const char* name, double want) {
+        wayKey(p, which);
+        settle();
+        check(p.value(name) == want, std::string(name) + " is " + text(p.value(name)) + " and not " + text(want));
+    };
+    const double flip = p.value("Flip L/R");
+    key(kMemoryKey, "Memory", 0.0);
+    key(kMemoryKey, "Memory", 1.0);
+    key(kFlipKey, "Flip L/R", 1.0 - flip);
+    key(kInvertKey, "Invert", 1.0);
+    key(kInvertKey, "Invert", 0.0);
+    key(kOnInputKey, "Filter Place", 1.0);
+    key(kOnOutKey, "Filter Place", 3.0);
+    key(kOnEchoKey, "Filter Place", 2.0);
+    key(kToneOffKey, "Filter Place", 0.0);
+    check(! p.gestureFault, "gestures");
+    p.screen->on_close(p.p);
 }
 
 // The song's clock: the same place in the bar plays the same place in the memory.
@@ -3724,6 +4404,7 @@ void testSong()
 {
     Plugin p;
     p.activate();
+    makeOld(p);
     // Test a half-bar repeat independently of the factory bank.
     p.set("Cycle", 3);
     p.set("Operator 1", 1);
@@ -3759,7 +4440,7 @@ void testThreads(int rounds)
 {
     Plugin p;
     p.activate();
-    p.screen->on_open(p.p, kW, kH);
+    openPanel(p);
     std::vector<uint8_t> kept;
     {
         Plugin q;
@@ -3815,6 +4496,7 @@ void testBetween(int rounds)
 {
     Plugin p;
     p.activate();
+    makeOld(p);
     const auto initial = opened(p, p.save());
     const double mix[2] = {0.25, 0.75}; // which none of the keys below changes
     for (int k = 0; k < 2; ++k)
@@ -3823,7 +4505,7 @@ void testBetween(int rounds)
         p.set("Mix", mix[k]);
     }
     p.run(64, {});
-    p.screen->on_open(p.p, kW, kH);
+    openPanel(p);
     openPage(p, kBankTab);
     std::atomic<bool> stop{false};
     std::atomic<int> blocks{0};
@@ -3837,6 +4519,10 @@ void testBetween(int rounds)
                 p.run(1, {});
             p.out.clear();
             ++blocks;
+            // A host rests between blocks. Without that, a slow build of the other thread never gets to read all values of one
+            // moment, and after two seconds takes them as they are.
+            if (blocks % 4 == 0)
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
     };
     std::thread first(audio, true);
@@ -3933,7 +4619,7 @@ void shots(const std::string& folder)
 {
     Plugin p;
     p.activate();
-    p.screen->on_open(p.p, kW, kH);
+    p.screen->on_open(p.p, kW, kH); // on PLAY
     auto shot = [&](const std::string& name) {
         Picture pic;
         const auto s = pic.surface();
@@ -3941,12 +4627,41 @@ void shots(const std::string& folder)
         p.screen->render(p.p, &s, true, dirty, 16);
         writePng(folder + "/" + name + ".png", pic);
     };
-    for (const char* key : {"crossed-echo", "turnaround", "fold-line", "step-edit", "tap-room", "bell-jar", "under-twin", "talking-loop", "small-print"})
+    for (const char* key : {"quarter-echo", "dotted-echo", "jet-stream", "drum-roll", "back-eighths", "half-speed", "step-edit", "bit-rot", "fold-line"})
+    {
+        p.preset(key);
+        p.run(166150, music);
+        shot(std::string("play-") + key);
+    }
+    p.preset("traded-quarters");
+    p.run(166150, music);
+    stepKey(p, 5);
+    stepKey(p, 7);
+    stepKey(p, 7);
+    p.run(6400, music);
+    shot("play-gap");
+    sideKey(p, kBendKey);
+    p.screen->touch(p.p, SIXTEEN_TOUCH_DOWN, 51 + 4 * 96, 62);
+    p.run(6400, music);
+    shot("play-bend");
+    p.screen->touch(p.p, SIXTEEN_TOUCH_UP, 51 + 4 * 96, 62);
+    sideKey(p, kBendKey);
+    p.set("Sync", 0);
+    p.run(6400, music);
+    shot("play-free");
+    openPage(p, kCodeTab);
+    for (const char* key : {"quarter-echo", "crossed-echo", "turnaround", "fold-line", "step-edit", "tap-room", "bell-jar", "under-twin", "talking-loop", "small-print"})
     {
         p.preset(key);
         p.run(66150, music);
         shot(std::string("code-") + key);
     }
+    p.preset("quarter-echo");
+    p.set("Core", 2);
+    p.set("Operator 1", 1), p.set("1 High", 0x05), p.set("1 Low", 0x02);
+    p.set("Operator 2", 2), p.set("2 High", 0x03), p.set("2 Low", 0x6a);
+    p.run(66150, music);
+    shot("code-seq");
     barKey(p, kCoreKey);
     shot("cores");
     p.preset("six-kilohertz");
@@ -3986,6 +4701,130 @@ void shots(const std::string& folder)
 }
 } // namespace
 
+// What each of the thirty programs of a track from 0.1.0 sounds like: two bars of a beat, then one that is protected. The
+// mean level of each side in every sixteenth, which the last bits of another processor's arithmetic do not change.
+constexpr int kOldBars = 3, kOldParts = kOldBars * 16;
+std::vector<float> oldSound()
+{
+    const Demo beat;
+    const Source input = std::cref(beat);
+    const int bar = Demo::frames / 4;
+    std::vector<float> levels;
+    for (int program = 0; program < 30; ++program)
+    {
+        Plugin p;
+        p.activate();
+        makeOld(p);
+        p.tempo = Demo::bpm;
+        p.set("Program", program);
+        const Audio open = p.run(2 * bar, input);
+        p.set("Write Protect", 1);
+        const Audio held = p.run(bar, input);
+        for (int part = 0; part < kOldParts; ++part)
+        {
+            const Audio& a = part < 32 ? open : held;
+            const int from = part % 32 * (bar / 16);
+            for (const auto& side : {std::cref(a.l), std::cref(a.r)})
+            {
+                double sum = 0.0;
+                for (int i = 0; i < bar / 16; ++i)
+                    sum += std::fabs(side.get()[static_cast<size_t>(from + i)]);
+                levels.push_back(static_cast<float>(sum / (bar / 16)));
+            }
+        }
+    }
+    return levels;
+}
+// tests/data/0.1.0.sound was written by the released 0.1.0 itself (--old-sound).
+void testOldSound()
+{
+    const std::vector<float> now = oldSound();
+    std::vector<float> then(now.size() + 1);
+    FILE* f = std::fopen(REENCODE_TEST_DATA "/0.1.0.sound", "rb");
+    check(f != nullptr, "what version 0.1.0 sounded like is there");
+    if (! f)
+        return;
+    then.resize(std::fread(then.data(), sizeof(float), then.size(), f));
+    std::fclose(f);
+    check(then.size() == now.size(), "it has " + text(static_cast<double>(then.size())) + " levels");
+    for (size_t i = 0; i < std::min(now.size(), then.size()); ++i)
+        check(near(now[i], then[i], 1e-4 + 0.004 * static_cast<double>(then[i])),
+              "program " + std::to_string(i / (2 * kOldParts)) + " of a track from 0.1.0 sounds as it did, sixteenth " + std::to_string(i / 2 % kOldParts) + ": " +
+                  text(static_cast<double>(now[i])) + " for " + text(static_cast<double>(then[i])));
+}
+
+// The thirty programs as version 0.2.0 has them. The owner of the plug-in chose them by ear, so they stay as they are:
+// tests/data/0.2.0.state has all of their values, and tests/data/0.2.0.sound what they make of eight bars of the beat, the
+// longest phrase of any of them. In every sixteenth that is the mean level of each side, and then that of its steps from
+// frame to frame, which tells a dull sound from a bright one. Version 0.2.0 wrote both (--keep).
+constexpr int kKeptBars = 8, kKeptParts = kKeptBars * 16;
+std::vector<float> programSound(const std::vector<PresetName>& list)
+{
+    const Demo beat;
+    const int part = Demo::frames / 64;
+    std::vector<float> levels;
+    for (const PresetName& preset : list)
+    {
+        Plugin p;
+        p.preset(preset.key.c_str());
+        p.activate();
+        p.tempo = Demo::bpm;
+        const Audio a = p.run(kKeptBars * (Demo::frames / 4), std::cref(beat));
+        for (int k = 0; k < kKeptParts; ++k)
+            for (const std::vector<float>* side : {&a.l, &a.r})
+            {
+                double level = 0.0, steps = 0.0;
+                for (int i = k * part; i < (k + 1) * part; ++i)
+                {
+                    const double x = (*side)[static_cast<size_t>(i)];
+                    level += std::fabs(x);
+                    steps += i ? std::fabs(x - (*side)[static_cast<size_t>(i - 1)]) : 0.0;
+                }
+                levels.push_back(static_cast<float>(level / part));
+                levels.push_back(static_cast<float>(steps / part));
+            }
+    }
+    return levels;
+}
+std::vector<uint8_t> keptFile(const char* name)
+{
+    std::vector<uint8_t> bytes;
+    if (FILE* f = std::fopen((std::string(REENCODE_TEST_DATA "/") + name).c_str(), "rb"))
+    {
+        uint8_t some[4096];
+        for (size_t n; (n = std::fread(some, 1, sizeof some, f)) > 0;)
+            bytes.insert(bytes.end(), some, some + n);
+        std::fclose(f);
+    }
+    return bytes;
+}
+void testKeptPrograms(const std::vector<PresetName>& list)
+{
+    const std::vector<uint8_t> state = keptFile("0.2.0.state"), sounds = keptFile("0.2.0.sound");
+    Plugin kept;
+    kept.activate();
+    check(kept.load(state), "a track of version 0.2.0 loads");
+    for (size_t i = 0; i < list.size(); ++i)
+    {
+        Plugin fresh;
+        fresh.activate();
+        fresh.preset(list[i].key.c_str());
+        kept.set("Program", static_cast<double>(i));
+        kept.run(64, music);
+        fresh.run(64, music);
+        const std::vector<double> then = sound(kept), now = sound(fresh);
+        for (size_t k = 0; k < then.size(); ++k)
+            check(then[k] == now[k], list[i].name + " has " + kInPrograms[k] + " at " + text(now[k]) + ", and had " + text(then[k]));
+    }
+    const std::vector<float> now = programSound(list);
+    check(sounds.size() == now.size() * sizeof(float), "it has " + text(static_cast<double>(sounds.size())) + " bytes of levels");
+    std::vector<float> then(sounds.size() / sizeof(float));
+    std::memcpy(then.data(), sounds.data(), then.size() * sizeof(float));
+    for (size_t i = 0; i < std::min(now.size(), then.size()); ++i)
+        check(near(now[i], then[i], 1e-4 + 0.004 * static_cast<double>(then[i])),
+              list[i / (4 * kKeptParts)].name + " sounds as in 0.2.0, sixteenth " + std::to_string(i / 4 % kKeptParts) + (i % 2 ? ", how bright: " : ", how loud: ") +
+                  text(static_cast<double>(now[i])) + " for " + text(static_cast<double>(then[i])));
+}
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -4052,9 +4891,29 @@ int main(int argc, char** argv)
         }
         return 0;
     }
+    if (argc > 3 && ! std::strcmp(argv[2], "--old-sound"))
+    {
+        const std::vector<float> levels = oldSound();
+        FILE* f = std::fopen(argv[3], "wb");
+        const bool written = f && std::fwrite(levels.data(), sizeof(float), levels.size(), f) == levels.size();
+        return f && std::fclose(f) == 0 && written && ! gFailed ? 0 : 1;
+    }
+    if (argc > 3 && ! std::strcmp(argv[2], "--keep"))
+    {
+        Plugin p;
+        p.activate();
+        const std::vector<uint8_t> state = p.save();
+        const std::vector<float> levels = programSound(list);
+        const auto put = [&](const char* kind, const void* from, size_t bytes) {
+            FILE* f = std::fopen((std::string(argv[3]) + "/" REENCODE_VERSION + kind).c_str(), "wb");
+            const bool written = f && std::fwrite(from, 1, bytes, f) == bytes;
+            return f && std::fclose(f) == 0 && written;
+        };
+        return put(".state", state.data(), state.size()) && put(".sound", levels.data(), levels.size() * sizeof(float)) && ! gFailed ? 0 : 1;
+    }
     if (argc > 3 && ! std::strcmp(argv[2], "--anything"))
     {
-        testAnything(std::atoi(argv[3]));
+        testAnything(std::atoi(argv[3]), argc > 4 ? static_cast<uint32_t>(std::atoi(argv[4])) : 41); // several at once, each with a seed of its own
         std::printf("anything: %d checks, %d failed\n", gChecks.load(), gFailed.load());
         return gFailed ? 1 : 0;
     }
@@ -4091,6 +4950,13 @@ int main(int argc, char** argv)
                                                                  {"midi programs", testMidiPrograms},
                                                                  {"host calls", testHostCalls},
                                                                  {"odd hosts", testOddHosts},
+                                                                 {"old sound", testOldSound},
+                                                                 {"kept programs", [&] { testKeptPrograms(list); }},
+                                                                 {"cuts", testCuts},
+                                                                 {"echoes", testEchoes},
+                                                                 {"clear", testClear},
+                                                                 {"play", testPlay},
+                                                                 {"sound page", testSoundPage},
                                                                  {"grooves", testGrooves},
                                                                  {"song", testSong},
                                                                  {"threads", [] { testThreads(300); }},

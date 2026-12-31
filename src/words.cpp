@@ -89,6 +89,18 @@ const Core kCore[kCores] = {
      "a formula of t (address) n (cycle) a and b (operands). type = and the formula",
      {{kNop, {"ADR", "the formula is the address"}, {"DEL", "the formula is a delay"}, {"AMP", "the formula's low byte is the level"}, {"GEN", "the formula's low byte is the sound, as loud as what comes in"}},
       {kNop, {"OR", "sets the set bits of the address"}, {"XOR", "flips the set bits of the address"}, {"MSK", "high byte: one bit for each eighth in which the formula works. low byte: delay"}, {"SUB", "delay. high byte: left, low byte: right"}}}},
+    {"CUT",
+     "cuts the cycle into pieces, which repeat, trade places and turn, and echoes them",
+     {{{"NOP", "cuts nothing"},
+       {"ALL", "high byte: one bit for each eighth that is cut. low byte: what repeats, 80 = halves of the cycle, 04 = 64ths. its last digit's 1 2 3: loops of 3 5 7"},
+       {"1:2", "the same in every second cycle"},
+       {"1:4", "the same in every fourth cycle"},
+       {"RND", "the same, each eighth half of the time"}},
+      {{"FWD", "the pieces as they are. high byte: what trades places, 80 = halves of the cycle, 1 2 3 at its end: at 3/4 speed, at 3/2, a scratch. low byte: one bit for each eighth that is silent"},
+       {"REV", "the pieces backwards. high byte: what trades places, low byte: silent eighths"},
+       {"HLF", "the pieces at half speed. high byte: what trades places, low byte: silent eighths"},
+       {"DBL", "the pieces twice at double speed. high byte: what trades places, low byte: silent eighths"},
+       {"STP", "each piece slows down to a stop. high byte: what trades places, low byte: silent eighths"}}}},
 };
 const char* const kSteps[16] = {"thru", "mute", "back", "half", "dbl", "x2", "x4", "x8", "=1", "=2", "=3", "=4", "=5", "=6", "=7", "=8"};
 const char* const kMouths[16] = {"-", "ah", "ae", "uh", "aw", "eh", "er", "ih", "ee", "oo", "uu", "l", "m", "n", "s", "sh"};
@@ -102,7 +114,7 @@ struct Text
 };
 struct Phrase
 {
-    char at[40];
+    char at[72]; // six lengths, each no longer than 32768.0s
 };
 Text time(double ticks, double clock)
 {
@@ -186,6 +198,28 @@ int opOf(int core, int slot, const char* name)
 
 const char* digitName(int core, int digit) { return core == kSeq ? kSteps[digit] : core == kVox ? kMouths[digit] : nullptr; }
 
+// How long the cycle is after `halves` halves: a note, or a time when the clock is free.
+void partOfCycle(int sync, int cycle, double clock, int halves, char* out, size_t size)
+{
+    const int whole = 3 - cycle - halves; // the power of two, in whole notes
+    if (sync == kSyncOff)
+    {
+        const double ms = clock > 1.0 ? 1000.0 * kFrames / clock / (1 << halves) : 0.0;
+        if (ms <= 0.0)
+            std::snprintf(out, size, "-");
+        else if (ms < 999.5)
+            std::snprintf(out, size, "%.0fms", ms);
+        else
+            std::snprintf(out, size, "%.1fs", ms / 1000.0);
+        return;
+    }
+    const char* const kind = sync == kSyncDotted ? "." : sync == kSyncTriplet ? "t" : "";
+    if (whole >= 0)
+        std::snprintf(out, size, "%d/1%s", 1 << whole, kind);
+    else
+        std::snprintf(out, size, whole <= -7 ? "%d%s" : "1/%d%s", 1 << -whole, kind); // that small, there is no room for more
+}
+
 void comment(const double* p, int slot, double clock, char* out, size_t size)
 {
     const int core = whole(p[iCore]), op = whole(p[slot ? iOp2 : iOp1]);
@@ -200,6 +234,41 @@ void comment(const double* p, int slot, double clock, char* out, size_t size)
     {
         static const char* const kSpeaks[] = {"off", "a buzz, no mouth", "the sound and a buzz, no mouth", "a whisper, no mouth", "a low buzz, no mouth"};
         return say("%s", slot ? kSpeaks[op] : "no mouth");
+    }
+    if (core == kCut)
+    {
+        // The bits of a byte from the top are half the cycle, a quarter and so on. The last two are something else.
+        const auto parts = [&](int byte) {
+            Phrase s;
+            s.at[0] = 0;
+            size_t n = 0;
+            for (int i = 0; i < 6; ++i)
+                if (byte >> (7 - i) & 1)
+                {
+                    char part[16];
+                    partOfCycle(whole(p[iSync]), whole(p[iCycle]), clock, i + 1, part, sizeof part);
+                    n += static_cast<size_t>(std::snprintf(s.at + n, sizeof s.at - n, "%s%s", n ? " " : "", part));
+                }
+            return s;
+        };
+        if (slot == 0)
+        {
+            static const char* const kWhen[] = {"", "", ", 1:2", ", 1:4", ", at random"};
+            if (op == 0 || high == 0)
+                return say("cuts nothing");
+            const int odd = kOdd[low & 3], small = low & 0xfc & -(low & 0xfc);
+            if (odd)
+                return say("in %s%s loops of %d x %s", eighths(high).at, kWhen[op], odd, parts(small ? small : 0x20).at);
+            return low ? say("in %s%s repeats %s", eighths(high).at, kWhen[op], parts(low).at) : say("in %s%s", eighths(high).at, kWhen[op]);
+        }
+        static const char* const kMoves[kMotions] = {"", "backwards", "half speed", "double speed", "stops", "3/4 speed", "3/2 speed", "scratches"};
+        const int move = motionOf(op, static_cast<uint32_t>(high) << 8), swaps = high & 0xfc;
+        Phrase trades = {{0}}, gaps = {{0}};
+        if (swaps)
+            std::snprintf(trades.at, sizeof trades.at, "%strades %s", move ? ", " : "", parts(swaps).at);
+        if (low)
+            std::snprintf(gaps.at, sizeof gaps.at, "%ssilent in %s", move || swaps ? ", " : "", eighths(low).at);
+        return move || swaps || low ? say("%s%s%s", kMoves[move], trades.at, gaps.at) : say("as recorded");
     }
     if (op == 0 && core != kVox) // whose digits shape the mouth in any case
         return say("%s", core == kSeq || core == kTap ? "off" : "no operation");

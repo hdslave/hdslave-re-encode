@@ -7,6 +7,12 @@
 
 - **Fixed for saved projects** once released: parameter ids, choice orders, ranges, program keys, the order of
   `kInProgram`, and the state after the parameters. Add new ones at the end.
+- **A project from 0.1.0 sounds as it did.** Whatever a later version adds is off in it. `tests/data/0.1.0.state` was saved by the
+  released 0.1.0 and `tests/data/0.1.0.sound` holds its levels (`--old-sound` of the test program writes them). Never write either
+  file with a newer build.
+- **The thirty programs of 0.2.0 stay as they are**, in their values and in their sound: the owner chose them by ear.
+  `tests/data/0.2.0.state` and `tests/data/0.2.0.sound` hold both, and the `kept programs` test compares. When it fails, the
+  change is wrong, not the files. New programs need the owner's ears first.
 - **Same output for every block size.** What is worked out less than once a frame happens every 16 frames from the last
   reset. `tests/plugin_test.cpp` plays every program in split blocks and in place, and compares them exactly.
 - **The audio thread** never allocates, locks or opens files. It owns the thirty programs and the sounding values. Panel
@@ -19,6 +25,14 @@
   the host with `CLAP_EVENT_DONT_RECORD`. A state load must not look like a program change.
 - **Cores** are in `src/dsp/cores.cpp`, their names and texts in `src/words.cpp`. All randomness is a function of the place and
   the cycle. A core that is not chosen costs nothing. The order of cores and operators is fixed like a parameter's choices.
+- **CUT** gets each piece from `pieceAt()`, a function of the operands, the place and the cycle. The panel's tiles use the same one.
+  Nothing may jump at the edge of a piece, and its echoes and answers stay on the grid of the song: the `cuts`, `echoes` and
+  `grooves` tests hold both.
+- **The clear memory** is in `src/dsp/clear.cpp`, and only CUT uses it. What plays at its own speed comes out bit for bit as it went
+  in: the `clear` tests hold that, and that an echo at 14 kHz is as loud as the sound. A memory passes between the threads whole, with
+  both of its halves, and `tapeLeads` says which of them has the sound.
+- **MUTATE** and RND are hashes of the operands, the step and the cycle, never a running generator: a song that starts in the
+  middle must play what it would have played there.
 - **Text in a program** (the formula) is eight more values per program, after `kParams`. They have no parameter ID, so the
   host does not see them.
 - **No globals with state.** A host may run several instances on different threads.

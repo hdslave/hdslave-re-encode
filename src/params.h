@@ -38,6 +38,15 @@ enum Param : uint32_t
     pMix,
     pNotes,
     pDuck,
+    pFall,
+    pSplice,
+    pSmooth,
+    pBass,
+    pEcho,
+    pMemory,
+    pBits,
+    pRate,
+    pMutate,
     kParams,
     // The formula of the USR core, six letters to a number. The host does not see these.
     pText = kParams,
@@ -72,10 +81,21 @@ enum InProgram
     iOutput,
     iMix,
     iText,
-    iDuck = iText + kTextWords, // v2 appends all thirty depths after the recording
+    iDuck = iText + kTextWords, // from here on they are after the recording in a state: see writeMore()
+    iFall,
+    iSplice,
+    iSmooth,
+    iBass,
+    iEcho,
+    iMemory,
+    iBits,
+    iRate,
+    iMutate,
     kProgramValues
 };
 extern const uint32_t kInProgram[kProgramValues];
+double before(int k); // what a value is that an older state does not have: it does nothing
+constexpr int kAllBits = 16;
 constexpr int kPrograms = 30;
 constexpr int kNameSize = 20; // of a program, with the zero at its end
 constexpr int kFormulaSize = 6 * kTextWords; // likewise
@@ -98,10 +118,11 @@ const char* choiceText(uint32_t param, int choice);
 // The encoder pages. The first four tabs of the panel open them.
 enum Page
 {
-    kPageCode,
+    kPagePlay,
+    kPageSound,
     kPageClock,
-    kPageSignal,
     kPageBank,
+    kPageCode,
     kPages
 };
 extern const RemotePage kPageTable[kPages];

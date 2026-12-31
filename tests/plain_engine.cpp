@@ -6,6 +6,7 @@
 #if defined(__GNUC__) && ! defined(__clang__)
 #pragma GCC diagnostic ignored "-Wsubobject-linkage" // it takes the included file for a header
 #endif
+#include "dsp/clear.cpp"
 #include "dsp/cores.cpp"
 #include "dsp/engine.cpp"
 #include "dsp/formula.cpp"

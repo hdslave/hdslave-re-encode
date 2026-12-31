@@ -142,6 +142,12 @@ REENCODE_INLINE Pair getWhole(const uint32_t* m, uint32_t place) { return getWho
 
 constexpr uint32_t kPlaces20 = 0xfffff; // 16 bits of place and 4 between
 
+// Most cores write the input as it is.
+struct WritesInput
+{
+    static REENCODE_INLINE Pair feed(uint32_t, Pair x) { return x; }
+};
+
 // What the converter can play: 12 bits. For what a core has worked out; what comes out of the memory is that already.
 #if REENCODE_NEON
 REENCODE_INLINE Pair twelve(Pair x)
@@ -176,11 +182,25 @@ REENCODE_INLINE uint32_t hash(uint32_t k)
 }
 } // namespace
 
+// What glides, frame by frame
+struct Engine::Glide
+{
+    Pair at;
+    const Pair pace;
+    Glide(const Engine& e, Gliding what) : at(both(e.at_[what])), pace(both(e.pace_[what])) {}
+    REENCODE_INLINE Pair next()
+    {
+        const Pair now = at;
+        at = plus(at, pace);
+        return now;
+    }
+};
+
 // Half frames, one after the other, in each of which the input goes straight from one pair of `line` to the next. The output
 // is what the converter holds, averaged over each half frame: every tick moves it for the rest of that time.
 //
-// A Core is made for some ticks. now(at) is what the converter holds after the tick at that place, done(at, ticks) puts away
-// what the next one needs. One with kSparse is asked no more than once in each half frame.
+// A Core is made for some ticks. feed(at, x) is what goes into that place of the memory, now(at) what the converter holds
+// after the tick there, done(at, ticks) puts away what the next one needs. One with kSparse is asked no more than once in each half frame.
 //
 // Nearly always the clock goes forwards and stays in one stretch of the memory from the first tick of a half frame to the
 // last, while no stretch waits to be cleared and nothing records. now<true>() may take all of that as given. passes() does
@@ -231,7 +251,7 @@ template <class Core, bool writes> REENCODE_NOINLINE void Engine::passes(Engine&
                 ++at;
                 t = least(t, one);
                 if (writes)
-                    put(m + at, plusTimes(start, rise, t), peak);
+                    put(m + at, core.feed(at, plusTimes(start, rise, t)), peak);
                 if (! Core::kSparse || n == 1)
                 {
                     const Pair now = core.template now<true>(at);
@@ -303,7 +323,7 @@ template <class Core> REENCODE_NOINLINE void Engine::passesOther(Engine& e, cons
             at = c ^ turn;
             t = least(t, one);
             if (writes)
-                put(m + at, plusTimes(start, rise, t), peak);
+                put(m + at, core.feed(at, plusTimes(start, rise, t)), peak);
             if (! Core::kSparse || n == 1)
             {
                 const Pair now = core.template now<false>(at);
@@ -313,7 +333,7 @@ template <class Core> REENCODE_NOINLINE void Engine::passesOther(Engine& e, cons
             if (records) // some cores go beyond what twelve bits hold
                 put(shadow + at, least(most(held, minusOne), one), recorded);
             if (writesAfter)
-                put(m + at, plusTimes(start, rise, t), peak);
+                put(m + at, core.feed(at, plusTimes(start, rise, t)), peak);
             t = plus(t, step);
         } while (--n);
         if (records)
@@ -344,7 +364,7 @@ template <class Core> REENCODE_NOINLINE void Engine::passesOther(Engine& e, cons
                     e.enterBin(bin, at);
                     peak = peakOf(e.peak_);
                 }
-                put(m + at, plusTimes(start, rise, t), peak);
+                put(m + at, core.feed(at, plusTimes(start, rise, t)), peak);
                 if (at == 0)
                     putWord(m + kFrames, m[0]);
             };
@@ -373,10 +393,12 @@ template <class Core> REENCODE_NOINLINE void Engine::passesOther(Engine& e, cons
 }
 
 // Before places are read: after a RESET it clears the stretches they are in first.
-#define REENCODE_FRESH(e, ...)                                                                                         \
-    if (! usual && __builtin_expect((e).staleCount_ != 0, 0))                                                          \
+#define REENCODE_FRESH(e, ...) REENCODE_FRESH_IF(! usual, e, __VA_ARGS__)
+#define REENCODE_FRESH_IF(may, e, ...)                                                                                 \
+    if ((may) && __builtin_expect((e).staleCount_ != 0, 0))                                                          \
         for (const uint32_t place : {__VA_ARGS__})                                                                     \
             if ((e).memory_->stale[(place & 0xffff) / kBinFrames].load(std::memory_order_relaxed))                     \
     (e).clearBin((place & 0xffff) / kBinFrames)
+
 
 } // namespace reencode
